@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -47,7 +48,12 @@ async def health():
 
 
 # ---- serve the built dashboard (frontend/dist) when available ----
-_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+# The packaged desktop app passes an absolute path; the source checkout keeps
+# the historical ../frontend/dist location.
+_dist = Path(
+    os.environ.get("NEURAL_WEB_FRONTEND_DIST")
+    or (Path(__file__).resolve().parents[2] / "frontend" / "dist")
+).expanduser()
 if _dist.exists():
     app.mount("/assets", StaticFiles(directory=str(_dist / "assets")), name="assets")
 

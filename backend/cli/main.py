@@ -187,7 +187,8 @@ def interactive():
                 line, skip_last=max(16, len(chat_msgs) - 2))
             with thinking_status(console):
                 try:
-                    out = chat_cmd.ai_reply(chat_msgs, line)
+                    result = chat_cmd.ai_reply_detailed(chat_msgs, line)
+                    out = result.get("content") or ""
                 except Exception as e:
                     console.print(f"[err]error:[/] {e}")
                     chat_msgs.pop()
@@ -197,7 +198,7 @@ def interactive():
                           workspace=active_workspace())
             conv.log_turn("assistant", out, session="shell",
                           workspace=active_workspace())
-            chat_cmd.print_answer(out)
+            chat_cmd.print_answer(out, result)
             continue
         _dispatch(line)
 

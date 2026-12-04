@@ -1,0 +1,120 @@
+{
+  "name": "neural-web-desktop",
+  "productName": "NEURAL WEB",
+  "version": "2.0.0",
+  "description": "NEURAL WEB — autonomous AI development & web intelligence desktop app",
+  "author": {
+    "name": "ADITYA BODKE",
+    "email": "adityabodke@users.noreply.github.com"
+  },
+  "license": "MIT",
+  "private": true,
+  "main": "electron/main.cjs",
+  "homepage": "https://github.com/Adityabodke1/Neural-web",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Adityabodke1/Neural-web.git"
+  },
+  "desktopName": "neural-web.desktop",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron .",
+    "build:backend": "python scripts/build_backend.py",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder",
+    "dist:linux": "electron-builder --linux",
+    "dist:mac": "electron-builder --mac",
+    "dist:win": "electron-builder --win"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.neuralweb.desktop",
+    "productName": "NEURAL WEB",
+    "copyright": "Copyright © 2026 Aditya Bodke",
+    "asar": true,
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "build/icon.png",
+      "package.json",
+      "!**/*.map"
+    ],
+    "extraResources": [
+      {
+        "from": "../frontend/dist",
+        "to": "frontend",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "dist-backend/neural-web-backend",
+        "to": "backend",
+        "filter": ["**/*"]
+      }
+    ],
+    "artifactName": "neural-web-${version}-${os}-${arch}.${ext}",
+    "linux": {
+      "target": ["AppImage", "deb"],
+      "category": "Development",
+      "icon": "build/icon.png",
+      "executableName": "neural-web",
+      "synopsis": "Autonomous AI development & web intelligence",
+      "description": "NEURAL WEB is an autonomous AI coding agent and web research platform with chat, real file/terminal tools, scraping, extraction and cited reports.",
+      "syncDesktopName": true,
+      "desktop": {
+        "entry": {
+          "Name": "NEURAL WEB",
+          "Comment": "Autonomous AI development & web intelligence",
+          "Categories": "Development;Utility;",
+          "Keywords": "ai;agent;coding;research;scraping;chat;",
+          "StartupWMClass": "neural-web"
+        }
+      }
+    },
+    "mac": {
+      "target": ["dmg", "zip"],
+      "category": "public.app-category.developer-tools",
+      "icon": "build/icon.png",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "NSHighResolutionCapable": true,
+        "LSMinimumSystemVersion": "11.0"
+      }
+    },
+    "dmg": {
+      "title": "NEURAL WEB ${version}",
+      "icon": "build/icon.png",
+      "contents": [
+        { "x": 140, "y": 220, "type": "file" },
+        { "x": 400, "y": 220, "type": "link", "path": "/Applications" }
+      ]
+    },
+    "win": {
+      "target": ["nsis", "portable"],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "NEURAL WEB",
+      "deleteAppDataOnUninstall": false
+    },
+    "portable": {
+      "artifactName": "neural-web-${version}-portable.${ext}"
+    }
+  }
+}

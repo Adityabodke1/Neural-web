@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from typing import Any, Optional
 
 import jsonschema
@@ -25,6 +26,16 @@ log = logging.getLogger("neuralweb.ai")
 
 _BACKOFF_BASE = 2.0
 _BACKOFF_MAX = 20.0
+_AFFORD = re.compile(r"can only afford\s+(\d+)", re.I)
+
+
+def _affordable_max_tokens(error: str) -> Optional[int]:
+    """OpenRouter 402s tell us exactly how many tokens we can afford."""
+    m = _AFFORD.search(str(error or ""))
+    if not m:
+        return None
+    n = int(m.group(1))
+    return max(64, n - 16) if n >= 64 else None
 
 
 class AIError(Exception):
@@ -142,6 +153,8 @@ class Provider:
         if not candidates:
             raise AIError("No AI models configured. Add one with `neural-web models add` "
                           "or the dashboard Providers page.")
+        requested_id = candidates[0]["id"]
+        errors_by_model: dict[str, str] = {}
         now = asyncio.get_event_loop().time()
         # Skip models that just rate-limited (unless they are the only option):
         # free tiers are per-model limited, so quick failover beats long backoff.
@@ -155,14 +168,17 @@ class Provider:
                 adapter = pm._adapter_for(m["provider_id"])
             except AdapterError as e:
                 last_error = e
+                errors_by_model[m["id"]] = str(e)[:300]
                 log.warning("provider %s unavailable: %s", m["provider_id"], e)
                 continue
             attempt = 0
+            model_max_tokens = max_tokens
+            budget_retried = False
             while attempt <= settings.AI_MAX_RETRIES:
                 try:
                     result = await asyncio.to_thread(
                         adapter.chat, m["model_id"], messages, temperature,
-                        max_tokens, json_mode, tools)
+                        model_max_tokens, json_mode, tools)
                     usage = result["usage"]
                     if not (result.get("content") or "").strip() \
                             and not result.get("tool_calls"):
@@ -180,6 +196,7 @@ class Provider:
                             error="empty response", provider=m["provider_id"])
                         last_error = AdapterError(
                             f"empty response from {m['id']}")
+                        errors_by_model[m["id"]] = f"empty response"
                         log.debug("empty response from %s → failover", m["id"])
                         break   # next candidate model
                     repo.log_usage(
@@ -190,9 +207,19 @@ class Provider:
                         provider=m["provider_id"])
                     result["model_ref"] = m["id"]
                     result["provider"] = m["provider_id"]
+                    # Transparency: callers (app + CLI) must be able to show
+                    # whether the requested model actually answered, or
+                    # whether a silent failover produced this reply.
+                    result["requested_model"] = requested_id
+                    result["fallback"] = m["id"] != requested_id
+                    if result["fallback"]:
+                        result["fallback_reason"] = (
+                            errors_by_model.get(requested_id)
+                            or "requested model unavailable")
                     return result
                 except AdapterRateLimitError as e:
                     last_error = e
+                    errors_by_model[m["id"]] = str(e)[:300]
                     rate_limited_ids.add(m["id"])
                     # Honor the provider's own 'try again in X' hint when it is
                     # short; otherwise use a short cooldown and fail over —
@@ -216,6 +243,7 @@ class Provider:
                 except AdapterError as e:
                     last_error = e
                     err = str(e)
+                    errors_by_model[m["id"]] = err[:300]
                     transient = any(x in err.lower() for x in ("429", "rate", "503", "timeout"))
                     if "429" in err or "rate" in err.lower():
                         # some adapters wrap rate limits in a generic error
@@ -225,8 +253,32 @@ class Provider:
                             (self._retry_after(err) or 25.0)
                     if "402" in err or "more credits" in err.lower() \
                             or "insufficient" in err.lower():
-                        # account out of credits for this model — excluded for a
-                        # long while so it stops burning an attempt per request
+                        # OpenRouter says exactly how many output tokens the
+                        # account can afford. Retry the SAME model with that
+                        # budget instead of silently failing over just because
+                        # we asked for a large default.
+                        affordable = _affordable_max_tokens(err)
+                        if affordable and not budget_retried and \
+                                (model_max_tokens is None or
+                                 affordable < model_max_tokens):
+                            log.debug("model %s: reducing max_tokens %s → %s "
+                                      "to fit available credits", m["id"],
+                                      model_max_tokens, affordable)
+                            model_max_tokens = affordable
+                            budget_retried = True
+                            continue          # same model, smaller budget
+                        if not budget_retried and \
+                                (model_max_tokens is None or
+                                 model_max_tokens > 256):
+                            # Some 402s only say the *maximum cost* is too high;
+                            # shrink hard once before giving up on this model.
+                            log.debug("model %s: 402 without a token budget; "
+                                      "retrying with max_tokens=256", m["id"])
+                            model_max_tokens = 256
+                            budget_retried = True
+                            continue
+                        # still unaffordable — exclude for a long while so it
+                        # stops burning an attempt per request
                         self._rate_limited_until[m["id"]] = \
                             asyncio.get_event_loop().time() + 3600.0
                         log.debug("model %s has no credits; excluded 1h", m["id"])

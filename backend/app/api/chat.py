@@ -47,6 +47,13 @@ class ChatRequest(BaseModel):
 class ChatReply(BaseModel):
     reply: str
     model: str = ""
+    requested: str = ""
+    fallback: bool = False
+    fallback_reason: str = ""
+
+
+class ModelCheckRequest(BaseModel):
+    ref: str = Field(min_length=1, max_length=300)
 
 
 @router.get("/history")
@@ -100,6 +107,33 @@ async def meta():
     return {"model": current, "models": models}
 
 
+@router.post("/models/check")
+async def check_model(req: ModelCheckRequest):
+    """Real, direct test of one model (no failover).
+
+    This is how a user verifies that an OpenRouter/Groq model actually works
+    instead of silently answering from a fallback model.
+    """
+    from ..providers import manager as pm
+
+    ref = req.ref.strip()
+    provider_id, _, model_id = ref.partition("/")
+    if not provider_id or not model_id:
+        raise HTTPException(422, "model ref must look like provider/model")
+    try:
+        res = await pm.test_connection(provider_id, model_id)
+    except Exception as e:
+        raise HTTPException(502, f"test failed: {e}")
+    return {
+        "ref": ref,
+        "ok": bool(res.get("ok")),
+        "model": res.get("model", model_id),
+        "latency_ms": res.get("latency_ms", 0),
+        "reply": (res.get("reply") or "")[:80],
+        "error": (res.get("error") or "")[:300],
+    }
+
+
 @router.post("", response_model=ChatReply)
 async def chat(req: ChatRequest):
     msg = req.message.strip()
@@ -141,4 +175,10 @@ async def chat(req: ChatRequest):
     from ..conversations import log_turn
     log_turn("user", msg, session="app", workspace=req.workspace)
     log_turn("assistant", reply, session="app", workspace=req.workspace)
-    return ChatReply(reply=reply, model=result.get("model_ref", ""))
+    return ChatReply(
+        reply=reply,
+        model=result.get("model_ref", ""),
+        requested=result.get("requested_model", ""),
+        fallback=bool(result.get("fallback")),
+        fallback_reason=str(result.get("fallback_reason", ""))[:300],
+    )

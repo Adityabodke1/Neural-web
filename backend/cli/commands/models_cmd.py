@@ -73,7 +73,8 @@ def models(
     select: str = typer.Option("", "--select", help="Set default model (provider/model)"),
     task: str = typer.Option("", "--task", help="Assign model to a task (e.g. research, extract)"),
     remove: str = typer.Option("", "--remove"),
-    test: str = typer.Option("", "--test", help="Test a configured model (provider/model)"),
+    test: str = typer.Option("", "--test", help="Real direct test of models matching this name-part (no failover)"),
+    check: bool = typer.Option(False, "--check", help="Real direct test of the ACTIVE model (no failover)"),
     ctx: bool = typer.Option(False, "--with-context"),
     free: bool = typer.Option(False, "--free", help="Show FREE models only "
                               "(verified zero-cost usage; paid & unknown are hidden)"),
@@ -116,15 +117,51 @@ def models(
     if remove:
         pm.remove_model(remove)
         console.print(f"[ok]removed {remove}[/ok]")
-    if test:
-        with console.status("[accent]testing (real call)...[/accent]"):
-            res = asyncio.run(pm.test_connection(test.split("/")[0], test.split("/", 1)[1]))
+    if check:
+        try:
+            active = pm.resolve_model("auto")
+        except Exception:
+            active = None
+        if not active:
+            console.print("[err]no active model[/err] — add one: neural-web api add groq")
+            raise typer.Exit(1)
+        ref = active["id"]
+        with console.status(f"[accent]testing {ref} (direct, no failover)…[/accent]"):
+            res = test_model_ref(ref)
         if res.get("ok"):
-            console.print(f"[ok]✔ {test} → {res.get('reply', '')[:20]!r} "
-                          f"({res.get('latency_ms')}ms)[/ok]")
+            console.print(f"[ok]✔ {ref} works[/ok] — reply "
+                          f"{res.get('reply', '')[:20]!r} "
+                          f"({res.get('latency_ms', 0)}ms, direct call)")
         else:
-            console.print(f"[err]✗ {test}: {res.get('error')}[/err]")
-    if add or import_catalog or select or remove or test:
+            console.print(f"[err]✗ {ref} FAILED:[/err] {res.get('error')}")
+            console.print("[muted]this model cannot answer right now — its "
+                          "provider key/credits may be the problem[/muted]")
+        return
+    if test:
+        matches = match_models(test)
+        if not matches:
+            console.print(f"[err]no model matches {test!r}[/err]")
+            raise typer.Exit(1)
+        if len(matches) > 6:
+            console.print(f"[warn]{len(matches)} models match — testing the "
+                          f"first 6; be more specific for others[/warn]")
+            matches = matches[:6]
+        t = Table(box=box.SIMPLE_HEAVY, header_style="bold cyan",
+                  title="Real direct tests (no failover)")
+        t.add_column("Model"); t.add_column("Result"); t.add_column("Time", justify="right")
+        t.add_column("Detail", overflow="fold")
+        for m in matches:
+            res = test_model_ref(m["id"])
+            if res.get("ok"):
+                t.add_row(m["id"], "[ok]✔ works[/ok]",
+                          f"{res.get('latency_ms', 0)}ms",
+                          repr(res.get("reply", "")[:40]))
+            else:
+                t.add_row(m["id"], "[err]✗ failed[/err]", "—",
+                          str(res.get("error") or "")[:180])
+        console.print(t)
+        return
+    if add or import_catalog or select or remove or test or check:
         return
     t = Table(box=box.SIMPLE_HEAVY, header_style="bold cyan")
     t.add_column("Model (provider/model)"); t.add_column("Provider")
@@ -156,8 +193,25 @@ def usage(
     set_limit: int = typer.Option(0, "--set-limit", help="Manually set token limit for --model"),
     period: str = typer.Option("manual", "--period", help="daily | monthly | manual"),
     clear_limit: bool = typer.Option(False, "--clear-limit"),
+    errors: int = typer.Option(0, "--errors", help="Show the last N failed model calls with real errors"),
 ):
     """Quota dashboard: real per-model usage + limits (never invented)."""
+    if errors:
+        rows = repo.recent_usage_errors(errors)
+        if not rows:
+            console.print("[ok]no failed model calls recorded[/ok]")
+            return
+        console.print(f"[bold]Last {len(rows)} failed model calls[/bold]")
+        for r in rows:
+            console.print(
+                f"[muted]{r.get('created_at', '')}[/muted] "
+                f"[cyan]{r.get('provider', '')}[/cyan] "
+                f"[bold]{r.get('model', '')}[/bold] "
+                f"[muted]({r.get('request_type', '')})[/muted]")
+            console.print(f"  [err]{str(r.get('error', ''))[:240]}[/err]")
+        console.print("[muted]real provider errors: 402 = no credits, "
+                      "401 = bad key, 429 = rate limit[/muted]")
+        return
     if refresh:
         results = asyncio.run(quota_tracker.refresh_provider_quota(provider or "openrouter"))
         for r in results:
@@ -232,13 +286,50 @@ def benchmarks(
     console.print(t)
 
 
-def model_switch_ui(query: str, invocation: str = "neural-web model") -> None:
-    """Fuzzy model listing/switching, shared by chat mode and the CLI."""
+def match_models(query: str) -> list[dict]:
+    """Fuzzy match models by id, preferring exact names/tokens.
+
+    "20b" matches openai/gpt-oss-20b and NOT openai/gpt-oss-120b.
+    """
+    models = pm.list_models()
+    q = (query or "").strip().lower()
+    if not q:
+        return models
+    matches = [m for m in models if q in m["id"].lower()]
+    if len(matches) > 1:
+        import re as _re
+        ends = [m for m in matches if m["id"].rsplit("/", 1)[-1].lower() == q]
+        if not ends:
+            ends = [m for m in matches
+                    if q in _re.split(r"[^a-z0-9]+",
+                                      m["id"].rsplit("/", 1)[-1].lower())]
+        matches = ends or matches
+    return matches
+
+
+def test_model_ref(ref: str) -> dict:
+    """Direct real call to ONE model — no failover, so the answer is honest."""
+    provider_id, _, model_id = (ref or "").partition("/")
+    if not provider_id or not model_id:
+        return {"ok": False, "error": "model ref must look like provider/model"}
+    try:
+        return asyncio.run(pm.test_connection(provider_id, model_id))
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def model_switch_ui(query: str, invocation: str = "neural-web model") -> str:
+    """Fuzzy model listing/switching, shared by chat mode and the CLI.
+
+    Switching is verified with a real direct call: a model that cannot answer
+    is never silently made active (which would hide a fallback model).
+    Returns the newly active ref, or "" when nothing changed.
+    """
     models = pm.list_models()
     if not models:
         console.print("[err]no models configured[/err] — add one: "
                       "neural-web api add groq  →  neural-web model add groq openai/gpt-oss-120b")
-        return
+        return ""
     if not query:
         t = Table(box=box.SIMPLE_HEAVY, header_style="bold cyan")
         t.add_column("Model"); t.add_column("Provider"); t.add_column("Active")
@@ -247,29 +338,33 @@ def model_switch_ui(query: str, invocation: str = "neural-web model") -> None:
                       "[purple]★[/purple]" if m["is_default"] else "")
         console.print(t)
         console.print(f"[muted]switch: {invocation} <name-part>  (e.g. {invocation} 20b)[/muted]")
-        return
-    q = query.lower()
-    matches = [m for m in models if q in m["id"].lower()]
-    if len(matches) > 1:
-        # prefer an exact name match, then an exact token ("20b" ≠ "120b")
-        import re as _re
-        ends = [m for m in matches if m["id"].rsplit("/", 1)[-1].lower() == q]
-        if not ends:
-            ends = [m for m in matches
-                    if q in _re.split(r"[^a-z0-9]+", m["id"].rsplit("/", 1)[-1].lower())]
-        matches = ends or matches
+        return ""
+    matches = match_models(query)
     if not matches:
         console.print(f"[err]no model matches {query!r}[/err]")
-        return
+        return ""
     if len(matches) > 1:
         console.print("[warn]several models match:[/warn]")
         for m in matches:
             console.print(f"  {m['id']}")
         console.print("[muted]be more specific[/muted]")
-        return
+        return ""
     ref = matches[0]["id"]
+    previous = next((m["id"] for m in models if m.get("is_default")), "")
+    with console.status(f"[accent]verifying {ref} with a real call…[/accent]"):
+        res = test_model_ref(ref)
+    if not res.get("ok"):
+        console.print(f"[err]✗ {ref} failed its real test:[/err] "
+                      f"{res.get('error') or 'unknown error'}")
+        if previous:
+            console.print(f"[muted]active model unchanged → {previous}[/muted]")
+        console.print("[muted]check any model: neural-web models --test <name-part>[/muted]")
+        return ""
     pm.set_default_model(ref)
-    console.print(f"[ok]✔ active model →[/ok] [cyan]{ref}[/cyan]")
+    took = f" · {res.get('latency_ms')}ms" if res.get("latency_ms") else ""
+    console.print(f"[ok]✔ active model →[/ok] [cyan]{ref}[/cyan] "
+                  f"[ok](verified with a real call{took})[/ok]")
+    return ref
 
 
 def model_add_ui(provider: str, model_id: str, invocation: str = "/model add") -> None:

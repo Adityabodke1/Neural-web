@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -270,9 +271,25 @@ async def test_connection(provider_id: str, model_id: str = "") -> dict:
     if not mid:
         return {"ok": False, "error": "no model specified and catalog listing returned none"}
     try:
-        result = adapter.chat(mid, [
-            {"role": "user", "content": "Reply with exactly: OK"}],
-            temperature=0.0, max_tokens=512)
+        budget = 512
+        try:
+            result = adapter.chat(mid, [
+                {"role": "user", "content": "Reply with exactly: OK"}],
+                temperature=0.0, max_tokens=budget)
+        except AdapterError as e:
+            # OpenRouter's 402 names the affordable output-token budget; other
+            # 402s only say the maximum cost is too high, so try a tiny budget.
+            err = str(e)
+            m = re.search(r"can only afford\s+(\d+)", err, re.IGNORECASE)
+            if m:
+                budget = max(32, int(m.group(1)) - 16)
+            elif "402" in err or "credit" in err.lower():
+                budget = 128
+            else:
+                raise
+            result = adapter.chat(mid, [
+                {"role": "user", "content": "Reply with exactly: OK"}],
+                temperature=0.0, max_tokens=budget)
         ok = "ok" in (result["content"] or "").lower() or \
             bool((result["content"] or "").strip()) or \
             (result["usage"]["completion_tokens"] > 0 and not result.get("tool_calls"))

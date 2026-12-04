@@ -11,3 +11,9 @@ node_modules/
 frontend/dist/
 .vite/
 *.tsbuildinfo
+
+# desktop packaging artifacts
+desktop/release/
+desktop/dist-backend/
+desktop/build-backend/
+desktop/package-lock.json.bak

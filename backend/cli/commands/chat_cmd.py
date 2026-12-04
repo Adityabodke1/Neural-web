@@ -171,27 +171,71 @@ def system_content(user_text: str = "", skip_last: int = 16) -> str:
     return "\n\n".join(p for p in parts if p)
 
 
-def ai_reply(messages: list[dict], user_text: str = "") -> str:
-    """One chat completion, with one retry for harmless persona refusals."""
+def _reply_result(messages: list[dict], user_text: str,
+                  detailed: bool) -> dict:
+    """Provider call (+ persona retry). ``detailed`` keeps model metadata."""
     from ...app.ai.provider import ai_provider
     from ...app.ai.freedom import (should_retry, with_persona_clarification,
                                    is_refusal)
-    out = asyncio.run(ai_provider.chat(
-        messages, request_type="cli_chat", temperature=0.4))
+    if detailed:
+        result = asyncio.run(ai_provider.chat_detailed(
+            messages, request_type="cli_chat", temperature=0.4))
+        out = (result.get("content") or "").strip()
+    else:
+        out = asyncio.run(ai_provider.chat(
+            messages, request_type="cli_chat", temperature=0.4))
+        result = {"content": out}
     if should_retry(user_text, out):
         try:
-            retry = asyncio.run(ai_provider.chat(
-                with_persona_clarification(messages),
-                request_type="cli_chat_persona", temperature=0.7))
-            if retry.strip() and not is_refusal(retry):
+            retry_msgs = with_persona_clarification(messages)
+            if detailed:
+                retry = asyncio.run(ai_provider.chat_detailed(
+                    retry_msgs, request_type="cli_chat_persona",
+                    temperature=0.7))
+                retry_text = (retry.get("content") or "").strip()
+            else:
+                retry_text = asyncio.run(ai_provider.chat(
+                    retry_msgs, request_type="cli_chat_persona",
+                    temperature=0.7))
+                retry = {"content": retry_text}
+            if retry_text and not is_refusal(retry_text):
                 return retry
         except Exception:
             pass
-    return out
+    return result
 
 
-def print_answer(out: str) -> None:
+def ai_reply(messages: list[dict], user_text: str = "") -> str:
+    """One chat completion, with one retry for harmless persona refusals."""
+    return (_reply_result(messages, user_text, detailed=False)
+            .get("content") or "")
+
+
+def ai_reply_detailed(messages: list[dict], user_text: str = "") -> dict:
+    """Same as :func:`ai_reply` but keeps which model actually answered."""
+    return _reply_result(messages, user_text, detailed=True)
+
+
+def model_note(result: dict) -> str:
+    """One honest line: actual model, latency, and any silent failover."""
+    actual = result.get("model_ref") or result.get("model") or ""
+    if not actual:
+        return ""
+    latency = result.get("latency_ms")
+    took = f" · {int(latency)}ms" if latency else ""
+    if result.get("fallback"):
+        requested = result.get("requested_model") or "requested model"
+        why = str(result.get("fallback_reason") or "unavailable")[:160]
+        return (f"[warn]↳ answered by {actual}{took} — fallback from "
+                f"{requested}: {why}[/warn]")
+    return f"[muted]↳ {actual}{took}[/muted]"
+
+
+def print_answer(out: str, result: dict | None = None) -> None:
     console.print(Markdown(out))
+    note = model_note(result or {})
+    if note:
+        console.print(note)
     console.print()
 
 
@@ -305,7 +349,8 @@ def chat() -> None:
         msgs[0]["content"] = system_content(line, skip_last=max(16, len(msgs) - 2))
         with thinking_status(console):
             try:
-                out = ai_reply(msgs, line)
+                result = ai_reply_detailed(msgs, line)
+                out = result.get("content") or ""
             except Exception as e:
                 console.print(f"[err]error:[/] {e}")
                 msgs.pop()
@@ -314,4 +359,4 @@ def chat() -> None:
         ws = SELECTED_WORKSPACE.get("path") or ""
         conv.log_turn("user", line, session="chat", workspace=ws)
         conv.log_turn("assistant", out, session="chat", workspace=ws)
-        print_answer(out)
+        print_answer(out, result)

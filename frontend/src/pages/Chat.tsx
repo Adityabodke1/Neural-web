@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
+import { desktop } from "../desktop";
 import { getWorkspace, onWorkspace, setWorkspace, shortPath } from "../workspace";
 
 interface Turn {
@@ -14,6 +15,16 @@ interface Msg {
   role: "user" | "assistant" | "error";
   text: string;
   model?: string;
+  fallbackFrom?: string;
+  fallbackReason?: string;
+}
+
+interface ChatReply {
+  reply: string;
+  model?: string;
+  requested?: string;
+  fallback?: boolean;
+  fallback_reason?: string;
 }
 
 interface ModelRef {
@@ -75,6 +86,7 @@ export default function Chat() {
   const [workspace, setWsState] = useState(getWorkspace());
   const [models, setModels] = useState<ModelRef[]>([]);
   const [model, setModel] = useState(() => localStorage.getItem(MODEL_KEY) || "");
+  const [checking, setChecking] = useState(false);
   const [run, setRun] = useState<Run | null>(null);
   const [picker, setPicker] = useState(false);
   const [notice, setNotice] = useState("");
@@ -118,14 +130,37 @@ export default function Chat() {
     }
   }
 
-  function push(role: Msg["role"], text: string, modelRef?: string) {
-    setMessages((m) => [...m, { id: idRef.current++, role, text, model: modelRef }]);
+  function push(role: Msg["role"], text: string, modelRef?: string,
+                extra?: { fallbackFrom?: string; fallbackReason?: string }) {
+    setMessages((m) => [...m, {
+      id: idRef.current++, role, text, model: modelRef,
+      fallbackFrom: extra?.fallbackFrom, fallbackReason: extra?.fallbackReason,
+    }]);
   }
 
   function switchModel(ref: string) {
     setModel(ref);
     localStorage.setItem(MODEL_KEY, ref);
     setNotice("");
+  }
+
+  async function checkModel() {
+    if (!model || checking) return;
+    setChecking(true);
+    setNotice(`Testing ${model} with a real call…`);
+    try {
+      const r = await api.post<{ ok: boolean; latency_ms?: number; error?: string }>(
+        "/chat/models/check", { ref: model });
+      if (r.ok) {
+        setNotice(`✔ ${model} works — real reply in ${r.latency_ms ?? 0}ms`);
+      } else {
+        setNotice(`✗ ${model} failed: ${r.error || "unknown error"}`);
+      }
+    } catch (e) {
+      setNotice(`✗ test failed: ${String(e)}`);
+    } finally {
+      setChecking(false);
+    }
   }
 
   async function send() {
@@ -137,15 +172,22 @@ export default function Chat() {
     setBusy(true);
     if (mode === "chat") {
       try {
-        const r = await api.post<{ reply: string; model?: string }>("/chat", {
+        const r = await api.post<ChatReply>("/chat", {
           message: text,
           workspace,
           model,
         });
-        push("assistant", r.reply, r.model);
-        if (r.model) {
-          setModel(r.model);
-          localStorage.setItem(MODEL_KEY, r.model);
+        push("assistant", r.reply, r.model, {
+          fallbackFrom: r.fallback ? (r.requested || "requested model") : undefined,
+          fallbackReason: r.fallback ? r.fallback_reason : undefined,
+        });
+        // Keep the model the user picked. Show the real one on the turn
+        // instead of silently snapping the selector to a fallback model.
+        if (r.fallback) {
+          setNotice(
+            `${r.requested || "Selected model"} was unavailable — answered with ` +
+            `${r.model || "another model"}${r.fallback_reason ? ` (${r.fallback_reason})` : ""}`
+          );
         }
       } catch (e) {
         push("error", String(e));
@@ -248,6 +290,14 @@ export default function Chat() {
               </optgroup>
             ))}
           </select>
+          <button
+            className="btn btn-ghost"
+            onClick={checkModel}
+            disabled={!model || checking}
+            title="Send a real test prompt directly to this model (no fallback)"
+          >
+            {checking ? "Testing…" : "Test"}
+          </button>
           <button className="btn btn-ghost" onClick={newChat} title="Clear app conversation">New chat</button>
         </div>
       </div>
@@ -368,7 +418,13 @@ function Message({ msg }: { msg: Msg }) {
       <RichText text={msg.text} />
       {msg.model && (
         <div className="mt-1.5 text-[11px]" style={{ color: "var(--faint)" }}>
-          {msg.model}
+          via {msg.model}
+          {msg.fallbackFrom && (
+            <span style={{ color: "var(--warn)" }}>
+              {" "}— fallback from {msg.fallbackFrom}
+              {msg.fallbackReason ? `: ${msg.fallbackReason}` : ""}
+            </span>
+          )}
         </div>
       )}
     </div>
@@ -501,6 +557,21 @@ function FolderPicker({
     }
   }
 
+  async function nativeChoose() {
+    if (!desktop) return;
+    const picked = await desktop.chooseFolder(data?.path || initial || "");
+    if (!picked) return;
+    setSaving(true);
+    try {
+      await api.post("/computer/folders", { path: picked });
+      onPick(picked);
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function mkdir() {
     const name = newName.trim();
     if (!name || !data) return;
@@ -568,6 +639,11 @@ function FolderPicker({
             <button className="btn" onClick={mkdir} disabled={!newName.trim()}>Create</button>
           </div>
           <div className="flex items-center justify-end gap-2">
+            {desktop && (
+              <button className="btn btn-ghost mr-auto" onClick={nativeChoose} disabled={saving}>
+                System picker…
+              </button>
+            )}
             <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
             <button className="btn btn-primary" onClick={choose} disabled={!data || saving}>
               {saving ? "Saving…" : "Use this folder"}

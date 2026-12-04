@@ -67,7 +67,9 @@ def test_chat_logs_both_turns_and_returns_used_model(monkeypatch, tmp_path):
                                        "model": "groq/fake"})
     assert r.status_code == 200
     body = r.json()
-    assert body == {"reply": "flat UI, no glow.", "model": "groq/fake"}
+    assert body["reply"] == "flat UI, no glow."
+    assert body["model"] == "groq/fake"
+    assert body["fallback"] is False
     assert seen["model_spec"] == "groq/fake"
     assert seen["messages"][0]["role"] == "system"
     assert seen["messages"][-1]["content"] == "describe the app"
@@ -177,6 +179,46 @@ def test_chat_learns_a_name_and_keeps_it_forever(monkeypatch, tmp_path):
     assert "Riya" in system
     from backend.app import long_memory as lm
     assert lm.names()["ai_name"] == "Riya"
+
+
+def test_chat_reports_fallback_instead_of_hiding_it(monkeypatch, tmp_path):
+    _isolate(monkeypatch, tmp_path)
+
+    async def fake(messages, **kwargs):
+        return {"content": "answered anyway", "model_ref": "groq/fake",
+                "requested_model": "openrouter/deepseek/x",
+                "fallback": True,
+                "fallback_reason": "402 Payment Required"}
+
+    monkeypatch.setattr(chat_api.ai_provider, "chat_detailed", fake)
+    r = client.post("/api/chat", json={
+        "message": "hi", "model": "openrouter/deepseek/x"})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["model"] == "groq/fake"
+    assert data["requested"] == "openrouter/deepseek/x"
+    assert data["fallback"] is True
+    assert "402" in data["fallback_reason"]
+
+
+def test_model_check_endpoint_is_direct_and_honest(monkeypatch):
+    seen: dict = {}
+
+    async def fake(provider_id, model_id):
+        seen["provider"] = provider_id
+        seen["model"] = model_id
+        return {"ok": True, "model": model_id, "latency_ms": 12,
+                "reply": "OK"}
+
+    monkeypatch.setattr(pm, "test_connection", fake)
+    r = client.post("/api/chat/models/check",
+                    json={"ref": "openrouter/deepseek/deepseek-v4.1-flash-1017"})
+    assert r.status_code == 200
+    assert seen == {"provider": "openrouter",
+                    "model": "deepseek/deepseek-v4.1-flash-1017"}
+    data = r.json()
+    assert data["ok"] is True
+    assert data["latency_ms"] == 12
 
 
 def test_browse_lists_directories_and_parent(tmp_path):

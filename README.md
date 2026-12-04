@@ -1,7 +1,7 @@
 # NEURAL WEB
 
 **Autonomous AI web research, scraping, extraction & coding-agent platform.**
-Created by **ADITYA BODKE** · v2.0.0 · Ubuntu/Linux ready (Windows/macOS backends included)
+Created by **ADITYA BODKE** · v2.0.0 · installable desktop app for Ubuntu/Linux, macOS and Windows
 
 NEURAL WEB plans research, searches the web, scrapes pages, extracts structured
 data **with per-field provenance**, verifies claims against multiple sources,
@@ -30,13 +30,79 @@ inside folders you explicitly authorize.
 | **Exports** | JSON / CSV / Excel with source-URL, evidence and verification columns. |
 | **Memory** | SQLite + semantic search (sentence-transformers if installed, hashing embedder otherwise; FAISS if installed, NumPy otherwise). |
 | **Dashboard** | React + Vite + TypeScript + Tailwind dark glassmorphism UI (8 pages) with SSE live progress. |
+| **Desktop app** | Real installable app for Ubuntu/Linux, macOS and Windows (Electron window + bundled Python engine, native folder picker, no terminal needed). |
+
+---
+
+## Desktop app — install on Ubuntu, macOS, Windows
+
+NEURAL WEB is also a **real desktop application**, not a browser tab. The
+installer ships the UI, the Python engine and the app icon; launching it starts
+the local engine on a private `127.0.0.1` port and opens its own window. There
+is no terminal to keep open and no `localhost` URL to remember.
+
+Prebuilt installers are produced by GitHub Actions
+(`Desktop installers` workflow) and attached to every `v*` release — or
+download them from the workflow artifacts.
+
+| OS | Installer | How to install |
+|---|---|---|
+| Ubuntu / Debian | `neural-web-<ver>-linux-amd64.deb` | `sudo apt install ./neural-web-*.deb` |
+| Linux (any distro) | `neural-web-<ver>-linux-x86_64.AppImage` | `chmod +x neural-web-*.AppImage && ./neural-web-*.AppImage` |
+| macOS (Apple Silicon) | `neural-web-<ver>-mac-arm64.dmg` | open the `.dmg`, drag **NEURAL WEB** to Applications |
+| macOS (Intel) | `neural-web-<ver>-mac-x64.dmg` | same |
+| Windows | `neural-web-<ver>-win-x64.exe` | run the installer (NSIS) |
+
+The Linux AppImage and `.deb` create a desktop entry and menu icon. The Windows
+installer creates Start-menu and desktop shortcuts. macOS gets a normal
+`/Applications` app.
+
+> Unsigned builds: on macOS, right-click the app → **Open** the first time (or
+> `xattr -dr com.apple.quarantine "/Applications/NEURAL WEB.app"`). On Windows,
+> SmartScreen → **More info** → **Run anyway**. Signed builds are produced
+> automatically when the signing secrets are configured in CI.
+
+### Build the installers yourself
+
+```bash
+# Linux (AppImage + .deb)
+scripts/build-desktop.sh linux
+
+# macOS (run on macOS; .dmg + .zip)
+scripts/build-desktop.sh mac
+
+# Windows (run on Windows; NSIS installer + portable .exe)
+scripts/build-desktop.ps1
+```
+
+Each build compiles the frontend, freezes the Python backend with PyInstaller,
+and packages everything with electron-builder. Output: `desktop/release/`.
+
+Run the desktop shell against the source checkout during development:
+
+```bash
+scripts/dev-desktop.sh
+```
+
+### Where the app stores data
+
+The installed app keeps writable files in a per-user folder so it never writes
+inside `/usr`, `Program Files` or a read-only `.app` bundle:
+
+- Linux/macOS: `~/.neuralweb/` · Windows: `%USERPROFILE%\.neuralweb\`
+- database: `neural_web.db` · exports: `exports/` · logs: `logs/desktop.log`
+- conversations and the companion's memory stay in the same folder, shared
+  with the CLI
+
+The older `neural-web app` command still exists: it serves the dashboard and
+opens it in a Chromium app window if you prefer not to install anything.
 
 ---
 
 ## Install (Ubuntu)
 
 ```bash
-cd "Default Project"
+cd Neural-web
 
 # Python venv (Python 3.10+)
 python3 -m venv .venv
@@ -361,6 +427,6 @@ dangerous commands, secret masking, revocation, injection boundaries).
 .venv/bin/python -m pytest backend/tests/test_pipeline.py -v   # 10 tests (network)
 ```
 
-Project layout: `backend/app/{ai,agent,api,benchmarks,computer,database,exports,memory,providers,quotas,scraping,search}`, `backend/cli/`, `frontend/src/`, `bin/neural-web`.
+Project layout: `backend/app/{ai,agent,api,benchmarks,computer,database,exports,memory,providers,quotas,scraping,search}`, `backend/cli/`, `frontend/src/`, `desktop/` (Electron shell + installers), `bin/neural-web`.
 
 **NEURAL WEB** — created by **ADITYA BODKE**.

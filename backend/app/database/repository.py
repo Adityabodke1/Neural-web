@@ -264,6 +264,15 @@ def usage_summary() -> dict:
     }
 
 
+def recent_usage_errors(limit: int = 20) -> list[dict]:
+    """Newest failed provider calls, with the real error text."""
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT provider, model, request_type, error, created_at FROM usage_log"
+            " WHERE ok=0 ORDER BY id DESC LIMIT ?", (max(1, limit),)).fetchall()
+    return [dict(r) for r in rows]
+
+
 # ---------- app settings ----------
 
 def get_setting(key: str, default: str = "") -> str:

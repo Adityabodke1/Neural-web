@@ -7,9 +7,16 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-# Load .env from the project root (two levels above backend/app/config.py)
+# Load .env from the project root (two levels above backend/app/config.py).
+# The packaged desktop app points NEURAL_WEB_DATA_DIR at a writable per-user
+# folder (e.g. ~/.neuralweb) and keeps a second .env there.
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_DATA_DIR = Path(
+    os.environ.get("NEURAL_WEB_DATA_DIR") or _PROJECT_ROOT
+).expanduser().resolve()
 load_dotenv(_PROJECT_ROOT / ".env")
+if _DATA_DIR != _PROJECT_ROOT:
+    load_dotenv(_DATA_DIR / ".env")
 
 
 def _env(key: str, default: str = "") -> str:
@@ -20,7 +27,10 @@ class Settings:
     """Runtime settings, re-read from env on attribute access where useful."""
 
     project_root: Path = _PROJECT_ROOT
-    export_dir: Path = _PROJECT_ROOT / "exports"
+    data_dir: Path = _DATA_DIR
+    export_dir: Path = Path(
+        _env("NEURAL_WEB_EXPORT_DIR") or (_DATA_DIR / "exports")
+    ).expanduser()
 
     # ---- AI: Groq only ----
     GROQ_API_KEY: str = _env("GROQ_API_KEY")
@@ -47,7 +57,11 @@ class Settings:
     )
 
     # ---- Storage ----
-    DATABASE_URL: str = _env("DATABASE_URL") or "sqlite:///./neural_web.db"
+    # Absolute path by default so the packaged app never writes next to its
+    # read-only install directory. Override with DATABASE_URL when needed.
+    DATABASE_URL: str = _env("DATABASE_URL") or (
+        "sqlite:///" + (_DATA_DIR / "neural_web.db").as_posix()
+    )
 
     # ---- Server ----
     API_HOST: str = _env("API_HOST", "127.0.0.1")
