@@ -9,7 +9,7 @@ and writes a cited report — autonomously, under a zero-trust security model.
 It also ships a sandboxed autonomous coding agent that builds real projects
 inside folders you explicitly authorize.
 
-installation link : https://github.com/Adityabodke1/Neural-web/releases/tag/v2.1.1
+Installation link : https://github.com/Adityabodke1/Neural-web/releases/tag/v2.1.1
 
 ---
 
