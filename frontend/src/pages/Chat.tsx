@@ -272,6 +272,20 @@ export default function Chat() {
     }
   }
 
+  async function ensureWorkspace(): Promise<string> {
+    if (workspace) return workspace;
+    const browse = await api.get<{ path: string }>("/computer/browse");
+    const target = `${browse.path}/NeuralWeb Projects`;
+    try {
+      await api.post("/computer/browse/mkdir", { path: target });
+    } catch {
+      /* folder may already exist */
+    }
+    await api.post("/computer/folders", { path: target, label: "NeuralWeb Projects" });
+    setWorkspace(target);
+    return target;
+  }
+
   async function runTerminal() {
     const command = termCmd.trim();
     if (!command || busy) return;
@@ -392,17 +406,21 @@ export default function Chat() {
       }
       return;
     }
-    // agent mode
-    if (!workspace) {
-      push("error", "Choose a folder first — the folder button below the chat box.");
-      setBusy(false);
-      setPicker(true);
-      return;
+    // agent mode — build for real in a workspace, creating one if needed
+    let ws = workspace;
+    if (!ws) {
+      try {
+        ws = await ensureWorkspace();
+      } catch (e) {
+        push("error", String(e));
+        setBusy(false);
+        return;
+      }
     }
     try {
       const res = await api.post<{ task_id: number; progress_session: string }>(
         "/computer/tasks/start",
-        { prompt: text, workspace, max_steps: 80, model: model || "auto" }
+        { prompt: text, workspace: ws, max_steps: 80, model: model || "auto" }
       );
       setRun({ lines: [], plan: [], running: true });
       const es = new EventSource(`/api/research/${res.progress_session}/events`);
@@ -410,7 +428,8 @@ export default function Chat() {
         const msg = JSON.parse(ev.data);
         const p = msg.payload || {};
         if (msg.type === "note" && p.text) {
-          setRun((r) => r && { ...r, lines: [...r.lines.slice(-300), { kind: "note", text: p.text }] });
+          const note = String(p.text).trim();
+          if (note) push("assistant", note);
         } else if (msg.type === "tool" && p.tool) {
           const line = `${VERB[p.tool] || p.tool} ${target(p.args)}`.trim();
           setRun((r) => r && { ...r, lines: [...r.lines.slice(-300), { kind: "tool", text: line }] });
@@ -429,7 +448,6 @@ export default function Chat() {
           const summary = p.summary ? String(p.summary) : "";
           push("assistant", summary || `Agent finished: ${p.status || "done"}`);
           setBusy(false);
-          setRun(null);
         }
       };
       es.onerror = () => {
@@ -466,9 +484,11 @@ export default function Chat() {
       {/* header */}
       <div className="flex items-center gap-3 border-b px-6 py-3" style={{ borderColor: "var(--border)" }}>
         <div>
-          <div className="text-sm font-semibold">Chat</div>
+          <div className="text-sm font-semibold">{mode === "agent" ? "Agent" : "Chat"}</div>
           <div className="text-xs" style={{ color: "var(--faint)" }}>
-            one memory shared with the terminal shell
+            {mode === "agent"
+              ? "chat with an agent that builds, runs commands and verifies for real"
+              : "one memory shared with the terminal shell"}
           </div>
         </div>
         <div className="ml-auto flex items-center gap-2">
@@ -817,36 +837,78 @@ function inline(text: string) {
 }
 
 function AgentRun({ run }: { run: Run }) {
+  const [open, setOpen] = useState(run.running);
+  const done = run.plan.filter((s) => s.status === "completed").length;
   return (
-    <div className="panel p-4">
-      <div className="mb-2 flex items-center gap-2 text-xs" style={{ color: "var(--muted)" }}>
-        <span className="inline-block h-2 w-2 rounded-full"
-          style={{ background: run.running ? "var(--accent)" : "var(--ok)" }} />
-        {run.running ? "Agent working" : "Agent finished"}
+    <div
+      className="rounded-lg border px-4 py-3"
+      style={{ borderColor: "var(--border)", background: "var(--panel-2)" }}
+    >
+      <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: "var(--muted)" }}>
+        <span
+          className="inline-block h-2 w-2 rounded-full"
+          style={{ background: run.running ? "var(--accent)" : "var(--ok)" }}
+        />
+        <span style={{ color: "var(--text)" }}>{run.running ? "Building…" : "Finished"}</span>
+        {run.plan.length > 0 && <span>· {done}/{run.plan.length} steps</span>}
+        {(run.plan.length > 0 || run.lines.length > 0) && (
+          <button
+            className="ml-auto text-[11px]"
+            style={{ color: "var(--faint)" }}
+            onClick={() => setOpen((v) => !v)}
+          >
+            {open ? "hide details" : "show details"}
+          </button>
+        )}
       </div>
-      {run.plan.length > 0 && (
-        <div className="mb-3 rounded-md border p-3" style={{ borderColor: "var(--border)" }}>
+
+      {open && run.plan.length > 0 && (
+        <div className="mt-2 space-y-0.5">
           {run.plan.map((s, i) => (
-            <div key={i} className="flex items-start gap-2 py-0.5 text-xs">
-              <span style={{ color: s.status === "completed" ? "var(--ok)" : s.status === "in_progress" ? "var(--accent)" : "var(--faint)" }}>
+            <div key={i} className="flex items-start gap-2 text-xs">
+              <span
+                style={{
+                  color:
+                    s.status === "completed"
+                      ? "var(--ok)"
+                      : s.status === "in_progress"
+                      ? "var(--accent)"
+                      : "var(--faint)",
+                }}
+              >
                 {s.status === "completed" ? "☑" : s.status === "in_progress" ? "◐" : "☐"}
               </span>
-              <span style={{ color: s.status === "completed" ? "var(--faint)" : "var(--text)" }}>{s.step}</span>
+              <span style={{ color: s.status === "completed" ? "var(--faint)" : "var(--text)" }}>
+                {s.step}
+              </span>
             </div>
           ))}
         </div>
       )}
-      <div className="mono max-h-72 overflow-y-auto text-xs leading-6">
-        {run.lines.map((l, i) => (
-          <div key={i} style={{
-            color: l.kind === "err" ? "var(--err)" : l.kind === "warn" ? "var(--warn)"
-              : l.kind === "note" ? "var(--text)" : l.kind === "cmd" ? "var(--muted)" : "var(--muted)",
-          }}>
-            {l.kind === "tool" ? "· " : l.kind === "note" ? "" : l.kind === "warn" ? "⚠ " : l.kind === "err" ? "✗ " : ""}
-            {l.text}
-          </div>
-        ))}
-      </div>
+
+      {open && run.lines.length > 0 && (
+        <div
+          className="mono mt-2 max-h-64 overflow-y-auto rounded p-2 text-[11px] leading-5"
+          style={{ background: "var(--bg)" }}
+        >
+          {run.lines.map((l, i) => (
+            <div
+              key={i}
+              style={{
+                color:
+                  l.kind === "err"
+                    ? "var(--err)"
+                    : l.kind === "warn"
+                    ? "var(--warn)"
+                    : "var(--muted)",
+              }}
+            >
+              {l.kind === "tool" ? "· " : l.kind === "warn" ? "⚠ " : l.kind === "err" ? "✗ " : ""}
+              {l.text}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
