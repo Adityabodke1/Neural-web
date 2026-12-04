@@ -53,8 +53,8 @@ export default function App() {
   return (
     <div className="app-bg flex h-full min-h-screen">
       {/* sidebar */}
-      <aside className="glass-bar hidden h-screen w-56 shrink-0 flex-col border-r px-3 py-4 md:flex"
-        style={{ borderColor: "var(--border)" }}>
+      <aside className="glass-bar h-screen w-56 shrink-0 flex-col border-r px-3 py-4"
+        style={{ borderColor: "var(--border)", background: "var(--glass)", backdropFilter: "blur(12px)" }}>
         <div className="flex items-center gap-2.5 px-2">
           <Logo size={32} />
         </div>
@@ -88,19 +88,14 @@ export default function App() {
           ))}
         </nav>
 
-        <button
-          className="glass-hover mt-3 rounded-md border px-2.5 py-2 text-left"
-          style={{ borderColor: "var(--border)", background: "var(--panel-2)" }}
-          onClick={() => (window.location.href = "/")}
-          title={ws || "no folder selected"}
-        >
+        <div className="mt-3 flex items-center gap-2 px-2">
           <div className="text-[10px] uppercase tracking-[0.14em]" style={{ color: "var(--faint)" }}>
             Building in
           </div>
           <div className="mono mt-0.5 truncate text-[11.5px]" style={{ color: ws ? "var(--text)" : "var(--muted)" }}>
             {ws ? shortPath(ws, 26) : "choose a folder"}
           </div>
-        </button>
+        </div>
 
         <div className="mt-3 px-2 text-[10px]" style={{ color: "var(--faint)" }}>
           v2.1 · local · free-tier friendly
@@ -108,12 +103,11 @@ export default function App() {
       </aside>
 
       {/* main */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        {/* main */}
-        <main className={isChat ? "h-0 flex-1 overflow-hidden" : "min-h-0 flex-1 overflow-y-auto"}>
+      <div className="flex min-w-0 flex-1 flex-col min-h-screen">
+        <main className={isChat ? "flex-1 overflow-y-auto" : "min-h-0 flex-1 overflow-y-auto"}>
           <div
             key={location.pathname}
-            className={isChat ? "page-enter h-full" : "page-enter"}
+            className={isChat ? "h-full page-enter" : "page-enter"}
           >
             {isChat ? (
               <Chat />
