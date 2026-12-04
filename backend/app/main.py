@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .api import chat, computer, history, providers, research, scraping, settings
+from .media import api as media_api
 from .database.database import init_db
 from .providers import manager as pm
 
@@ -19,7 +20,7 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-app = FastAPI(title="NEURAL WEB", version="2.0.0",
+app = FastAPI(title="NEURAL WEB", version="2.1.0",
               description="Autonomous AI Web Research, Scraping & Development Engine")
 
 app.add_middleware(
@@ -32,7 +33,7 @@ app.add_middleware(
 )
 
 for r in (chat.router, research.router, scraping.router, history.router,
-          providers.router, settings.router, computer.router):
+          providers.router, settings.router, computer.router, media_api.router):
     app.include_router(r)
 
 
@@ -44,7 +45,7 @@ async def startup() -> None:
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "NEURAL WEB", "version": "2.0.0"}
+    return {"status": "ok", "app": "NEURAL WEB", "version": "2.1.0"}
 
 
 # ---- serve the built dashboard (frontend/dist) when available ----

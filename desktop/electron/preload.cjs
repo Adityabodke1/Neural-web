@@ -13,4 +13,5 @@ contextBridge.exposeInMainWorld("neural", {
   chooseFolder: (initial) => ipcRenderer.invoke("dialog:chooseFolder", initial || ""),
   openDataFolder: () => ipcRenderer.invoke("app:openDataFolder"),
   openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),
+  captureScreen: () => ipcRenderer.invoke("media:captureScreen"),
 });

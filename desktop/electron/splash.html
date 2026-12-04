@@ -6,7 +6,7 @@
   <title>NEURAL WEB</title>
   <style>
     :root {
-      --bg: #0a0b0e;
+      --bg: #0b0c0f;
       --text: #e7e8ea;
       --muted: #8b919c;
       --faint: #5b616b;
@@ -15,10 +15,7 @@
     * { box-sizing: border-box; }
     html, body { height: 100%; margin: 0; }
     body {
-      background:
-        radial-gradient(120% 80% at 50% -10%, rgba(139, 157, 255, 0.10), transparent 60%),
-        radial-gradient(90% 60% at 50% 110%, rgba(139, 157, 255, 0.04), transparent 60%),
-        var(--bg);
+      background: var(--bg);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Ubuntu, sans-serif;
       -webkit-font-smoothing: antialiased;
@@ -41,21 +38,9 @@
       flex-direction: column;
       align-items: center;
       gap: 18px;
-      animation: rise 0.55s cubic-bezier(0.2, 0.7, 0.2, 1) both;
     }
 
-    .mark {
-      width: 58px;
-      height: 58px;
-      display: grid;
-      place-items: center;
-      border-radius: 16px;
-      background: linear-gradient(150deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.01));
-      border: 1px solid rgba(255, 255, 255, 0.10);
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-    }
-
-    .mark svg { display: block; }
+    .mark { display: block; }
 
     .wordmark {
       margin: 0;
@@ -81,25 +66,8 @@
       left: 26px;
       right: 26px;
       bottom: 24px;
-      display: flex;
-      align-items: center;
-      gap: 9px;
       font-size: 11px;
-      letter-spacing: 0.01em;
       color: var(--muted);
-      animation: fade 0.6s ease 0.25s both;
-    }
-
-    .dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: var(--accent);
-      box-shadow: 0 0 10px rgba(139, 157, 255, 0.65);
-      animation: pulse 1.6s ease-in-out infinite;
-    }
-
-    #status {
       overflow: hidden;
       white-space: nowrap;
       text-overflow: ellipsis;
@@ -116,58 +84,37 @@
     }
     .track i {
       display: block;
-      width: 32%;
+      width: 34%;
       height: 100%;
-      border-radius: 2px;
-      background: linear-gradient(90deg, transparent, var(--accent), transparent);
-      animation: slide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      background: var(--accent);
+      animation: slide 1.4s linear infinite;
     }
 
-    @keyframes rise {
-      from { opacity: 0; transform: translateY(6px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-    @keyframes fade {
-      from { opacity: 0; }
-      to { opacity: 1; }
-    }
-    @keyframes pulse {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: 0.45; transform: scale(0.82); }
-    }
     @keyframes slide {
       0% { transform: translateX(-110%); }
-      100% { transform: translateX(420%); }
+      100% { transform: translateX(400%); }
     }
     @media (prefers-reduced-motion: reduce) {
-      .brand, .status, .dot, .track i { animation: none; }
-      .track i { width: 100%; opacity: 0.35; }
+      .track i { animation: none; width: 100%; opacity: 0.5; }
     }
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="brand">
-      <div class="mark" aria-hidden="true">
-        <svg width="30" height="30" viewBox="0 0 32 32" fill="none">
-          <circle cx="16" cy="16" r="11" stroke="rgba(139,157,255,0.18)" stroke-width="1"/>
-          <circle cx="16" cy="16" r="6.5" stroke="rgba(139,157,255,0.45)" stroke-width="1"/>
-          <circle cx="16" cy="16" r="2.2" fill="#8b9dff"/>
-          <circle cx="16" cy="5" r="1.3" fill="rgba(139,157,255,0.85)"/>
-          <circle cx="16" cy="27" r="1.3" fill="rgba(139,157,255,0.85)"/>
-          <circle cx="5" cy="16" r="1.3" fill="rgba(139,157,255,0.85)"/>
-          <circle cx="27" cy="16" r="1.3" fill="rgba(139,157,255,0.85)"/>
-        </svg>
-      </div>
+      <svg class="mark" width="58" height="58" viewBox="0 0 64 64" aria-hidden="true">
+        <rect x="1" y="1" width="62" height="62" rx="15" fill="#111318"
+          stroke="rgba(255,255,255,0.10)" stroke-width="1"/>
+        <path d="M18.5 45.5V18.5L45.5 45.5V18.5" fill="none" stroke="#e7e8ea"
+          stroke-width="5.5" stroke-linecap="square" stroke-linejoin="miter"/>
+        <circle cx="45.5" cy="18.5" r="3.2" fill="#8b9dff"/>
+      </svg>
       <h1 class="wordmark">NEURAL WEB</h1>
       <p class="tagline">Autonomous AI workspace</p>
     </div>
   </div>
 
-  <div class="status">
-    <span class="dot" aria-hidden="true"></span>
-    <span id="status">Starting the local engine…</span>
-  </div>
+  <div class="status" id="status">Starting the local engine…</div>
   <div class="track" aria-hidden="true"><i></i></div>
 </body>
 </html>

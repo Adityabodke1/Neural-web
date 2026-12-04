@@ -20,7 +20,7 @@ from ..app.scraping.engine import scrape_engine
 from ..app.config import settings
 
 OWNER = "ADITYA BODKE"
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 
 # ------------------------------------------------------------- ASCII logo
 # Built per-letter so words keep a clean gap: "NEURAL  WEB" (the jammed

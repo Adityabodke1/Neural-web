@@ -11,6 +11,14 @@ interface Turn {
   session?: string;
 }
 
+interface Attachment {
+  name: string;
+  mime: string;
+  data: string;      // base64, no data: prefix
+  size: number;
+  preview?: string;  // data URL for image thumbnails
+}
+
 interface Msg {
   id: number;
   role: "user" | "assistant" | "error";
@@ -18,6 +26,7 @@ interface Msg {
   model?: string;
   fallbackFrom?: string;
   fallbackReason?: string;
+  attachments?: Attachment[];
 }
 
 interface ChatReply {
@@ -92,7 +101,9 @@ export default function Chat() {
   const [run, setRun] = useState<Run | null>(null);
   const [picker, setPicker] = useState(false);
   const [notice, setNotice] = useState("");
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   const idRef = useRef(1);
 
   useEffect(() => {
@@ -133,11 +144,104 @@ export default function Chat() {
   }
 
   function push(role: Msg["role"], text: string, modelRef?: string,
-                extra?: { fallbackFrom?: string; fallbackReason?: string }) {
+                extra?: { fallbackFrom?: string; fallbackReason?: string; attachments?: Attachment[] }) {
     setMessages((m) => [...m, {
       id: idRef.current++, role, text, model: modelRef,
       fallbackFrom: extra?.fallbackFrom, fallbackReason: extra?.fallbackReason,
+      attachments: extra?.attachments,
     }]);
+  }
+
+  function readFile(file: File): Promise<Attachment | null> {
+    return new Promise((resolve) => {
+      if (file.size > 8 * 1024 * 1024) {
+        setNotice(`${file.name} is larger than 8 MB.`);
+        resolve(null);
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || "");
+        const comma = result.indexOf(",");
+        if (comma < 0) { resolve(null); return; }
+        const header = result.slice(0, comma);
+        const mime = header.match(/data:([^;]+)/)?.[1] || file.type ||
+          "application/octet-stream";
+        const data = result.slice(comma + 1);
+        resolve({
+          name: file.name || "file",
+          mime,
+          data,
+          size: file.size,
+          preview: mime.startsWith("image/") ? result : undefined,
+        });
+      };
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function addFiles(files: FileList | File[]) {
+    if (mode === "agent") {
+      setNotice("Attachments are available in Chat mode.");
+      return;
+    }
+    const list = Array.from(files);
+    const room = Math.max(0, 8 - attachments.length);
+    const next: Attachment[] = [];
+    for (const file of list.slice(0, room)) {
+      const att = await readFile(file);
+      if (att) next.push(att);
+    }
+    if (next.length) setAttachments((cur) => [...cur, ...next].slice(0, 8));
+  }
+
+  function removeAttachment(index: number) {
+    setAttachments((cur) => cur.filter((_, i) => i !== index));
+  }
+
+  async function browserScreenshot(): Promise<string> {
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+    try {
+      const video = document.createElement("video");
+      video.srcObject = stream;
+      await video.play();
+      const canvas = document.createElement("canvas");
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.getContext("2d")?.drawImage(video, 0, 0);
+      return canvas.toDataURL("image/png");
+    } finally {
+      stream.getTracks().forEach((t) => t.stop());
+    }
+  }
+
+  async function captureScreen() {
+    if (mode === "agent") {
+      setNotice("Screenshots are available in Chat mode.");
+      return;
+    }
+    try {
+      const dataUrl = desktop?.captureScreen
+        ? await desktop.captureScreen()
+        : await browserScreenshot();
+      if (!dataUrl) throw new Error("empty screenshot");
+      const comma = dataUrl.indexOf(",");
+      if (comma < 0) throw new Error("unexpected image data");
+      const header = dataUrl.slice(0, comma);
+      const mime = header.match(/data:([^;]+)/)?.[1] || "image/png";
+      const data = dataUrl.slice(comma + 1);
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+      setAttachments((cur) => [...cur, {
+        name: `screenshot-${stamp}.png`,
+        mime,
+        data,
+        size: Math.round(data.length * 0.75),
+        preview: dataUrl,
+      }].slice(0, 8));
+    } catch (e) {
+      setNotice(`Screenshot failed: ${String(e)}`);
+    }
   }
 
   function switchModel(ref: string) {
@@ -167,17 +271,27 @@ export default function Chat() {
 
   async function send() {
     const text = input.trim();
-    if (!text || busy) return;
+    const outgoing = attachments;
+    if ((!text && outgoing.length === 0) || busy) return;
+    if (mode === "agent" && outgoing.length > 0) {
+      setNotice("Attachments are available in Chat mode — switch to Chat to send them.");
+      return;
+    }
     setNotice("");
     setInput("");
-    push("user", text);
+    setAttachments([]);
+    const fallbackText = text || "Please look at the attached file(s).";
+    push("user", text || "(attached files)", undefined, { attachments: outgoing });
     setBusy(true);
     if (mode === "chat") {
       try {
         const r = await api.post<ChatReply>("/chat", {
-          message: text,
+          message: fallbackText,
           workspace,
           model,
+          attachments: outgoing.map(({ name, mime, data, size }) => ({
+            name, mime, data, size,
+          })),
         });
         push("assistant", r.reply, r.model, {
           fallbackFrom: r.fallback ? (r.requested || "requested model") : undefined,
@@ -253,6 +367,7 @@ export default function Chat() {
     if (!confirm("Start a new chat? This clears the app conversation — your terminal and voice history stay saved.")) return;
     try { await api.del("/chat/history"); } catch { /* ignore */ }
     setMessages([]);
+    setAttachments([]);
   }
 
   const grouped = useMemo(() => {
@@ -334,7 +449,42 @@ export default function Chat() {
       <div className="border-t px-6 py-4" style={{ borderColor: "var(--border)", background: "var(--bg)" }}>
         <div className="mx-auto max-w-3xl">
           {notice && <div className="mb-2 text-xs" style={{ color: "var(--warn)" }}>{notice}</div>}
-          <div className="panel p-3">
+          <div
+            className="panel p-3"
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              if (e.dataTransfer?.files?.length) void addFiles(e.dataTransfer.files);
+            }}
+          >
+            {attachments.length > 0 && (
+              <div className="mb-2 flex flex-wrap gap-2">
+                {attachments.map((a, i) => (
+                  <div
+                    key={`${a.name}-${i}`}
+                    className="flex items-center gap-2 rounded-md border px-2 py-1 text-xs"
+                    style={{ borderColor: "var(--border-strong)", background: "var(--panel-2)" }}
+                  >
+                    {a.preview ? (
+                      <img src={a.preview} alt="" className="h-8 w-8 rounded object-cover" />
+                    ) : (
+                      <span aria-hidden style={{ color: "var(--muted)" }}>▤</span>
+                    )}
+                    <span className="max-w-[170px] truncate" style={{ color: "var(--text)" }}>
+                      {a.name}
+                    </span>
+                    <button
+                      onClick={() => removeAttachment(i)}
+                      className="rounded px-1 text-sm"
+                      style={{ color: "var(--faint)" }}
+                      title="Remove attachment"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             <textarea
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -344,12 +494,49 @@ export default function Chat() {
                   void send();
                 }
               }}
+              onPaste={(e) => {
+                const files = Array.from(e.clipboardData?.items || [])
+                  .filter((it) => it.kind === "file")
+                  .map((it) => it.getAsFile())
+                  .filter((f): f is File => !!f);
+                if (files.length) {
+                  e.preventDefault();
+                  void addFiles(files);
+                }
+              }}
               rows={2}
-              placeholder={mode === "agent" ? "Describe what to build — she plans, writes, tests and fixes it…" : "Message NEURAL WEB…"}
+              placeholder={mode === "agent" ? "Describe what to build — she plans, writes, tests and fixes it…" : "Message NEURAL WEB… attach files, paste a screenshot, or drop files here"}
               className="w-full resize-none bg-transparent text-sm outline-none"
               style={{ color: "var(--text)" }}
             />
             <div className="mt-2 flex flex-wrap items-center gap-2">
+              <input
+                ref={fileRef}
+                type="file"
+                multiple
+                className="hidden"
+                accept="image/*,.pdf,.txt,.md,.markdown,.json,.csv,.tsv,.log,.py,.js,.jsx,.ts,.tsx,.css,.html,.htm,.xml,.yaml,.yml,.toml,.ini,.sql,.sh,.bash,.rs,.go,.java,.c,.h,.cpp,.hpp,.rb,.php,.swift,.kt"
+                onChange={(e) => {
+                  if (e.target.files) void addFiles(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+              <button
+                className="btn btn-ghost text-xs"
+                onClick={() => fileRef.current?.click()}
+                disabled={mode === "agent"}
+                title="Attach images, PDFs or text/code files"
+              >
+                Attach
+              </button>
+              <button
+                className="btn btn-ghost text-xs"
+                onClick={() => void captureScreen()}
+                disabled={mode === "agent"}
+                title="Capture a screenshot and send it to the model"
+              >
+                Screenshot
+              </button>
               <button
                 className="flex max-w-[48%] items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs"
                 style={{ borderColor: "var(--border-strong)", color: workspace ? "var(--text)" : "var(--muted)" }}
@@ -379,13 +566,17 @@ export default function Chat() {
                   builds for real, tests and verifies inside the folder
                 </span>
               )}
-              <button className="btn btn-primary ml-auto" onClick={send} disabled={busy || !input.trim()}>
+              <button
+                className="btn btn-primary ml-auto"
+                onClick={send}
+                disabled={busy || (!input.trim() && attachments.length === 0)}
+              >
                 {busy ? "Working…" : mode === "agent" ? "Build" : "Send"}
               </button>
             </div>
           </div>
           <div className="mt-2 text-center text-[11px]" style={{ color: "var(--faint)" }}>
-            Enter to send · Shift+Enter for a new line · conversations are saved to ~/.neuralweb/conversations.jsonl
+            Enter to send · Shift+Enter for a new line · paste or drop files to attach · saved to ~/.neuralweb/conversations.jsonl
           </div>
         </div>
       </div>
@@ -412,9 +603,25 @@ function Message({ msg }: { msg: Msg }) {
   if (msg.role === "user") {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[85%] whitespace-pre-wrap rounded-lg px-4 py-2.5 text-sm"
+        <div className="max-w-[85%] rounded-lg px-4 py-2.5 text-sm"
           style={{ background: "var(--panel-3)" }}>
-          {msg.text}
+          {msg.attachments && msg.attachments.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-2">
+              {msg.attachments.map((a, i) =>
+                a.preview ? (
+                  <img key={i} src={a.preview} alt={a.name}
+                    className="max-h-40 max-w-[220px] rounded-md object-cover"
+                    style={{ border: "1px solid var(--border-strong)" }} />
+                ) : (
+                  <span key={i} className="rounded-md border px-2 py-1 text-[11px]"
+                    style={{ borderColor: "var(--border-strong)", color: "var(--muted)" }}>
+                    ▤ {a.name}
+                  </span>
+                )
+              )}
+            </div>
+          )}
+          {msg.text && <div className="whitespace-pre-wrap">{msg.text}</div>}
         </div>
       </div>
     );

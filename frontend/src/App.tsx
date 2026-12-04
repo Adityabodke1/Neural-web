@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { NavLink, Route, Routes, useLocation } from "react-router-dom";
 import Chat from "./pages/Chat";
+import Create from "./pages/Create";
 import Dashboard from "./pages/Dashboard";
 import Research from "./pages/Research";
 import Results from "./pages/Results";
@@ -9,6 +10,7 @@ import Models from "./pages/Models";
 import History from "./pages/History";
 import Agent from "./pages/Agent";
 import Settings from "./pages/Settings";
+import { Logo } from "./components/Logo";
 import { getWorkspace, onWorkspace, shortPath } from "./workspace";
 
 const NAV: { section: string; items: { to: string; label: string }[] }[] = [
@@ -16,6 +18,7 @@ const NAV: { section: string; items: { to: string; label: string }[] }[] = [
     section: "Workspace",
     items: [
       { to: "/", label: "Chat" },
+      { to: "/create", label: "Create" },
       { to: "/agent", label: "Coding agent" },
     ],
   },
@@ -52,10 +55,13 @@ export default function App() {
       {/* sidebar */}
       <aside className="hidden h-screen w-56 shrink-0 flex-col border-r px-3 py-4 md:flex"
         style={{ borderColor: "var(--border)", background: "var(--panel)" }}>
-        <div className="px-2">
-          <div className="text-[15px] font-semibold tracking-tight">NEURAL WEB</div>
-          <div className="mt-0.5 text-[10px] uppercase tracking-[0.18em]" style={{ color: "var(--faint)" }}>
-            Aditya Bodke
+        <div className="flex items-center gap-2.5 px-2">
+          <Logo size={32} />
+          <div>
+            <div className="text-[15px] font-semibold tracking-tight">NEURAL WEB</div>
+            <div className="mt-0.5 text-[10px] uppercase tracking-[0.18em]" style={{ color: "var(--faint)" }}>
+              Aditya Bodke
+            </div>
           </div>
         </div>
 
@@ -111,8 +117,10 @@ export default function App() {
       <div className="flex min-w-0 flex-1 flex-col">
         {/* mobile bar */}
         <div className="border-b px-4 py-2 md:hidden" style={{ borderColor: "var(--border)" }}>
-          <div className="mb-2 flex items-baseline justify-between">
-            <span className="text-sm font-semibold">NEURAL WEB</span>
+          <div className="mb-2 flex items-center justify-between">
+            <span className="flex items-center gap-2 text-sm font-semibold">
+              <Logo size={24} /> NEURAL WEB
+            </span>
             <span className="text-[10px] uppercase tracking-widest" style={{ color: "var(--faint)" }}>
               ADITYA BODKE
             </span>
@@ -137,6 +145,7 @@ export default function App() {
           ) : (
             <div className="px-5 py-6 md:px-10 md:py-8">
               <Routes>
+                <Route path="/create" element={<Create />} />
                 <Route path="/agent" element={<Agent />} />
                 <Route path="/research" element={<Research />} />
                 <Route path="/results" element={<Results />} />

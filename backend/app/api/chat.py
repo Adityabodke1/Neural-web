@@ -6,6 +6,9 @@ the CLI package (no imports from backend.cli).
 """
 from __future__ import annotations
 
+import base64
+import io
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
@@ -38,10 +41,87 @@ SYSTEM_PROMPT = (
 )
 
 
+class Attachment(BaseModel):
+    name: str = Field(default="file", max_length=200)
+    mime: str = Field(default="application/octet-stream", max_length=120)
+    data: str = Field(min_length=1)          # base64, no data: prefix
+    size: int = 0
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=20000)
     workspace: str = ""
     model: str = ""
+    attachments: list[Attachment] = Field(default_factory=list, max_length=8)
+
+
+MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
+MAX_TOTAL_ATTACHMENT_BYTES = 24 * 1024 * 1024
+_TEXT_SUFFIXES = (
+    ".txt", ".md", ".markdown", ".json", ".yaml", ".yml", ".toml", ".ini",
+    ".csv", ".tsv", ".log", ".py", ".js", ".jsx", ".ts", ".tsx", ".css",
+    ".html", ".htm", ".xml", ".sql", ".sh", ".bash", ".zsh", ".rs", ".go",
+    ".java", ".c", ".h", ".cpp", ".hpp", ".rb", ".php", ".swift", ".kt",
+)
+
+
+def _decode_attachment(att: Attachment) -> bytes:
+    try:
+        raw = base64.b64decode(att.data, validate=True)
+    except Exception as e:
+        raise HTTPException(422, f"attachment {att.name!r} is not valid base64") from e
+    if len(raw) > MAX_ATTACHMENT_BYTES:
+        raise HTTPException(413, f"attachment {att.name!r} is larger than 8 MB")
+    return raw
+
+
+def _pdf_text(raw: bytes) -> str:
+    try:
+        from pypdf import PdfReader
+        reader = PdfReader(io.BytesIO(raw))
+        pages = []
+        for page in reader.pages[:40]:
+            pages.append(page.extract_text() or "")
+        text = "\n".join(pages).strip()
+        return text[:200_000] or "(the PDF contained no extractable text)"
+    except Exception as e:
+        return f"(could not extract PDF text: {e})"
+
+
+def _user_content(msg: str, attachments: list[Attachment]) -> str | list[dict]:
+    """Build OpenAI-style multimodal content. Images become image_url parts;
+    text/code/PDF become readable text so every model can use them."""
+    if not attachments:
+        return msg
+    text_parts = [msg]
+    image_parts: list[dict] = []
+    total = 0
+    for att in attachments:
+        raw = _decode_attachment(att)
+        total += len(raw)
+        if total > MAX_TOTAL_ATTACHMENT_BYTES:
+            raise HTTPException(413, "attachments are larger than 24 MB in total")
+        name = att.name or "file"
+        mime = (att.mime or "").lower()
+        if mime.startswith("image/"):
+            image_parts.append({
+                "type": "image_url",
+                "image_url": {"url": f"data:{mime};base64,{att.data}"},
+            })
+        elif mime == "application/pdf" or name.lower().endswith(".pdf"):
+            text_parts.append(
+                f"\n\n--- attached PDF: {name} ---\n{_pdf_text(raw)}")
+        elif mime.startswith("text/") or name.lower().endswith(_TEXT_SUFFIXES):
+            body = raw.decode("utf-8", errors="replace")
+            text_parts.append(
+                f"\n\n--- attached file: {name} ---\n{body[:200_000]}")
+        else:
+            text_parts.append(
+                f"\n\n--- attached file: {name} ({mime or 'binary'}, "
+                f"{len(raw)} bytes) — binary content not shown ---")
+    if not image_parts:
+        return "\n".join(text_parts)
+    return [{"type": "text", "text": "\n".join(text_parts)}, *image_parts]
 
 
 class ChatReply(BaseModel):
@@ -145,9 +225,10 @@ async def chat(req: ChatRequest):
     system = (memory_context(SYSTEM_PROMPT) + "\n\n"
               + dated_history_block(16) + "\n\n"
               + lm.long_term_block(msg, skip_last=16))
+    user_content = _user_content(msg, req.attachments)
     msgs = [{"role": "system", "content": system}]
     msgs.extend(recent_messages(8))
-    msgs.append({"role": "user", "content": msg})
+    msgs.append({"role": "user", "content": user_content})
     try:
         result = await ai_provider.chat_detailed(
             msgs, request_type="app_chat", temperature=0.4,
@@ -173,7 +254,8 @@ async def chat(req: ChatRequest):
         raise HTTPException(502, "the model returned an empty reply — try "
                                  "switching models")
     from ..conversations import log_turn
-    log_turn("user", msg, session="app", workspace=req.workspace)
+    stored = msg + "".join(f"\n[attached: {a.name}]" for a in req.attachments)
+    log_turn("user", stored, session="app", workspace=req.workspace)
     log_turn("assistant", reply, session="app", workspace=req.workspace)
     return ChatReply(
         reply=reply,

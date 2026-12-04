@@ -38,6 +38,9 @@ HIDDEN = [
     "trafilatura.core",
     "email.mime.text",
     "email.mime.multipart",
+    "pypdf",
+    "backend.app.media.api",
+    "backend.app.media.service",
 ]
 
 KEYRING_BACKENDS = [

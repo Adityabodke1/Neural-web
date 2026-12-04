@@ -11,7 +11,7 @@
  *  - clean shutdown of the sidecar when the app quits or crashes
  */
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell, desktopCapturer } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -437,6 +437,21 @@ function registerIpc() {
   });
 
   ipcMain.handle("app:openDataFolder", () => shell.openPath(DATA_DIR));
+
+  ipcMain.handle("media:captureScreen", async () => {
+    try {
+      const sources = await desktopCapturer.getSources({
+        types: ["screen"],
+        thumbnailSize: { width: 1920, height: 1080 },
+        fetchWindowIcons: false,
+      });
+      const source = sources[0];
+      return source ? source.thumbnail.toDataURL() : "";
+    } catch (e) {
+      log(`screen capture failed: ${e.message}`);
+      return "";
+    }
+  });
 
   ipcMain.handle("shell:openExternal", (_e, url) => {
     if (typeof url === "string" && /^https?:\/\//i.test(url)) return shell.openExternal(url);

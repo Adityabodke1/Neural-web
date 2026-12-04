@@ -203,9 +203,9 @@ class GeminiAdapter:
                     {"functionResponse": {"name": tool_map.get(m.get("tool_call_id", ""), "tool"),
                                           "response": result}}]})
                 continue
-            text = m.get("content") or ""
+            parts = _gemini_parts(m.get("content"))
             contents.append({"role": "user" if role != "assistant" else "model",
-                             "parts": [{"text": text}]})
+                             "parts": parts})
         if tools:
             for t in tools:
                 fn = t.get("function", {})
@@ -277,6 +277,38 @@ class GeminiAdapter:
 
     def provider_reported_quota(self) -> dict | None:
         return None
+
+
+def _gemini_parts(content: Any) -> list[dict]:
+    """Convert OpenAI-style string/multimodal content into Gemini parts.
+
+    Text stays text; data-URL images become inlineData so vision models can
+    read pasted screenshots and uploaded images.
+    """
+    if isinstance(content, str):
+        return [{"text": content}]
+    parts: list[dict] = []
+    for part in content or []:
+        if isinstance(part, str):
+            parts.append({"text": part})
+            continue
+        if not isinstance(part, dict):
+            continue
+        ptype = part.get("type")
+        if ptype in ("text", "input_text"):
+            parts.append({"text": part.get("text", "")})
+        elif ptype in ("image_url", "input_image"):
+            image = part.get("image_url") or {}
+            url = image.get("url") if isinstance(image, dict) else str(image or "")
+            if not url:
+                continue
+            if url.startswith("data:"):
+                header, _, data = url.partition(",")
+                mime = header[5:].split(";")[0] or "image/png"
+                parts.append({"inlineData": {"mimeType": mime, "data": data}})
+            else:
+                parts.append({"fileData": {"mimeType": "image/*", "fileUri": url}})
+    return parts or [{"text": ""}]
 
 
 def _clean_gemini_schema(schema: Any, depth: int = 0) -> Any:
