@@ -278,6 +278,48 @@ export default function Chat() {
       return;
     }
     setNotice("");
+
+    // Terminal access in Chat mode: a line starting with "!" runs a shell
+    // command in the selected workspace and posts the real output here.
+    if (mode === "chat" && text.startsWith("!") && outgoing.length === 0) {
+      const command = text.slice(1).trim();
+      if (!command) {
+        setNotice("Type a command after ! — for example  !ls -la");
+        return;
+      }
+      if (!workspace) {
+        setNotice("Choose a folder first (folder button below) so the command has a safe workspace.");
+        setPicker(true);
+        return;
+      }
+      setInput("");
+      push("user", `$ ${command}`);
+      setBusy(true);
+      try {
+        const r = await api.post<{
+          exit_code: number | null;
+          stdout: string;
+          timed_out: boolean;
+          sandbox_mode?: string;
+        }>("/computer/terminal/execute", {
+          workspace,
+          command,
+          timeout_seconds: 120,
+        });
+        const body = (r.stdout || "").trim() || "(no output)";
+        const status = r.timed_out ? "timed out" : `exit ${r.exit_code ?? "?"}`;
+        push(
+          "assistant",
+          `\`\`\`\n${body}\n\`\`\`\n\n_${status}${r.sandbox_mode ? ` · ${r.sandbox_mode} sandbox` : ""}_`
+        );
+      } catch (e) {
+        push("error", String(e));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
     setInput("");
     setAttachments([]);
     const fallbackText = text || "Please look at the attached file(s).";
@@ -505,7 +547,7 @@ export default function Chat() {
                 }
               }}
               rows={2}
-              placeholder={mode === "agent" ? "Describe what to build — she plans, writes, tests and fixes it…" : "Message NEURAL WEB… attach files, paste a screenshot, or drop files here"}
+              placeholder={mode === "agent" ? "Describe what to build — she plans, writes, tests and fixes it…" : "Message NEURAL WEB… type !command to run it in the workspace, attach files, paste a screenshot, or drop files here"}
               className="w-full resize-none bg-transparent text-sm outline-none"
               style={{ color: "var(--text)" }}
             />
@@ -576,7 +618,7 @@ export default function Chat() {
             </div>
           </div>
           <div className="mt-2 text-center text-[11px]" style={{ color: "var(--faint)" }}>
-            Enter to send · Shift+Enter for a new line · paste or drop files to attach · saved to ~/.neuralweb/conversations.jsonl
+            Enter to send · Shift+Enter for a new line · type !command to run a terminal command · paste or drop files to attach · saved to ~/.neuralweb/conversations.jsonl
           </div>
         </div>
       </div>
