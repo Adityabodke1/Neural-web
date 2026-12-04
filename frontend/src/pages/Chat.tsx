@@ -482,7 +482,7 @@ export default function Chat() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/* header */}
-      <div className="flex items-center gap-3 border-b px-6 py-3" style={{ borderColor: "var(--border)" }}>
+      <div className="glass-bar flex items-center gap-3 border-b px-6 py-3" style={{ borderColor: "var(--border)" }}>
         <div>
           <div className="text-sm font-semibold">{mode === "agent" ? "Agent" : "Chat"}</div>
           <div className="text-xs" style={{ color: "var(--faint)" }}>
@@ -538,7 +538,9 @@ export default function Chat() {
             <Empty onPick={() => setPicker(true)} workspace={workspace} />
           )}
           {messages.map((m) => (
-            <Message key={m.id} msg={m} />
+            <div key={m.id} className="msg-in">
+              <Message msg={m} />
+            </div>
           ))}
           {run && <AgentRun run={run} />}
           <div ref={bottomRef} />
@@ -546,7 +548,7 @@ export default function Chat() {
       </div>
 
       {/* composer */}
-      <div className="border-t px-6 py-4" style={{ borderColor: "var(--border)", background: "var(--bg)" }}>
+      <div className="glass-bar border-t px-6 py-4" style={{ borderColor: "var(--border)" }}>
         <div className="mx-auto max-w-3xl">
           {notice && <div className="mb-2 text-xs" style={{ color: "var(--warn)" }}>{notice}</div>}
           <div
@@ -840,10 +842,7 @@ function AgentRun({ run }: { run: Run }) {
   const [open, setOpen] = useState(run.running);
   const done = run.plan.filter((s) => s.status === "completed").length;
   return (
-    <div
-      className="rounded-lg border px-4 py-3"
-      style={{ borderColor: "var(--border)", background: "var(--panel-2)" }}
-    >
+    <div className="glass msg-in px-4 py-3">
       <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: "var(--muted)" }}>
         <span
           className="inline-block h-2 w-2 rounded-full"
@@ -915,7 +914,7 @@ function AgentRun({ run }: { run: Run }) {
 
 function Empty({ onPick, workspace }: { onPick: () => void; workspace: string }) {
   return (
-    <div className="mt-16 text-center">
+    <div className="page-enter mt-16 text-center">
       <div className="text-lg font-semibold">What are we building?</div>
       <div className="mx-auto mt-1 max-w-md text-sm" style={{ color: "var(--muted)" }}>
         Ask anything, or switch to <b>Agent</b> and describe a project — she plans,
@@ -1006,8 +1005,8 @@ function FolderPicker({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: "rgba(0,0,0,0.55)" }} onClick={onClose}>
-      <div className="panel flex max-h-[80vh] w-full max-w-xl flex-col p-0"
+      style={{ background: "rgba(0,0,0,0.55)", backdropFilter: "blur(6px)" }} onClick={onClose}>
+      <div className="glass modal-in flex max-h-[80vh] w-full max-w-xl flex-col p-0"
         onClick={(e) => e.stopPropagation()}>
         <div className="border-b px-4 py-3" style={{ borderColor: "var(--border)" }}>
           <div className="text-sm font-semibold">Choose a folder</div>

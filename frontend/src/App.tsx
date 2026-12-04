@@ -51,10 +51,10 @@ export default function App() {
   useEffect(() => onWorkspace((p) => setWs(p)), []);
 
   return (
-    <div className="flex h-full min-h-screen">
+    <div className="app-bg flex h-full min-h-screen">
       {/* sidebar */}
-      <aside className="hidden h-screen w-56 shrink-0 flex-col border-r px-3 py-4 md:flex"
-        style={{ borderColor: "var(--border)", background: "var(--panel)" }}>
+      <aside className="glass-bar hidden h-screen w-56 shrink-0 flex-col border-r px-3 py-4 md:flex"
+        style={{ borderColor: "var(--border)" }}>
         <div className="flex items-center gap-2.5 px-2">
           <Logo size={32} />
           <div>
@@ -76,7 +76,7 @@ export default function App() {
                 {group.items.map((n) => (
                   <NavLink key={n.to} to={n.to} end={n.to === "/"}
                     className={({ isActive }) =>
-                      `relative flex items-center rounded-md px-2 py-1.5 text-[13px] transition-colors ${
+                      `nav-item relative flex items-center rounded-md px-2 py-1.5 text-[13px] transition-colors ${
                         isActive ? "" : "hover:bg-[var(--panel-2)]"
                       }`
                     }
@@ -95,7 +95,7 @@ export default function App() {
         </nav>
 
         <button
-          className="mt-3 rounded-md border px-2.5 py-2 text-left"
+          className="glass-hover mt-3 rounded-md border px-2.5 py-2 text-left"
           style={{ borderColor: "var(--border)", background: "var(--panel-2)" }}
           onClick={() => (window.location.href = "/")}
           title={ws || "no folder selected"}
@@ -109,14 +109,14 @@ export default function App() {
         </button>
 
         <div className="mt-3 px-2 text-[10px]" style={{ color: "var(--faint)" }}>
-          v2.0 · local · free-tier friendly
+          v2.1 · local · free-tier friendly
         </div>
       </aside>
 
       {/* main */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* mobile bar */}
-        <div className="border-b px-4 py-2 md:hidden" style={{ borderColor: "var(--border)" }}>
+        <div className="glass-bar border-b px-4 py-2 md:hidden" style={{ borderColor: "var(--border)" }}>
           <div className="mb-2 flex items-center justify-between">
             <span className="flex items-center gap-2 text-sm font-semibold">
               <Logo size={24} /> NEURAL WEB
@@ -140,24 +140,29 @@ export default function App() {
         </div>
 
         <main className={isChat ? "h-0 flex-1 overflow-hidden" : "min-h-0 flex-1 overflow-y-auto"}>
-          {isChat ? (
-            <Chat />
-          ) : (
-            <div className="px-5 py-6 md:px-10 md:py-8">
-              <Routes>
-                <Route path="/create" element={<Create />} />
-                <Route path="/agent" element={<Agent />} />
-                <Route path="/research" element={<Research />} />
-                <Route path="/results" element={<Results />} />
-                <Route path="/results/:sessionId" element={<Results />} />
-                <Route path="/sources" element={<Sources />} />
-                <Route path="/models" element={<Models />} />
-                <Route path="/history" element={<History />} />
-                <Route path="/settings" element={<Settings />} />
-                <Route path="/dashboard" element={<Dashboard />} />
-              </Routes>
-            </div>
-          )}
+          <div
+            key={location.pathname}
+            className={isChat ? "page-enter h-full" : "page-enter"}
+          >
+            {isChat ? (
+              <Chat />
+            ) : (
+              <div className="px-5 py-6 md:px-10 md:py-8">
+                <Routes>
+                  <Route path="/create" element={<Create />} />
+                  <Route path="/agent" element={<Agent />} />
+                  <Route path="/research" element={<Research />} />
+                  <Route path="/results" element={<Results />} />
+                  <Route path="/results/:sessionId" element={<Results />} />
+                  <Route path="/sources" element={<Sources />} />
+                  <Route path="/models" element={<Models />} />
+                  <Route path="/history" element={<History />} />
+                  <Route path="/settings" element={<Settings />} />
+                  <Route path="/dashboard" element={<Dashboard />} />
+                </Routes>
+              </div>
+            )}
+          </div>
         </main>
       </div>
     </div>
