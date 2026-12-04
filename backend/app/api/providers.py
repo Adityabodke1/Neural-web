@@ -54,6 +54,80 @@ async def catalog(provider_id: str):
         raise HTTPException(502, str(e))
 
 
+class ProviderConnect(BaseModel):
+    api_key: str | None = Field(default=None, max_length=400)
+    base_url: str | None = None
+    name: str | None = None
+    test: bool = True
+
+
+async def _sync_provider(provider_id: str, *, api_key: str | None = None,
+                         base_url: str | None = None, name: str | None = None,
+                         enabled: bool | None = None,
+                         run_test: bool = True) -> dict:
+    """Save a key (optional), import the provider's live model catalog and
+    activate a sane default. A failing chat test (e.g. no credits / 402) is
+    reported as a warning but never discards the imported models."""
+    if not pm.get_provider(provider_id):
+        raise HTTPException(404, f"unknown provider {provider_id}")
+
+    if api_key or base_url is not None or name is not None or enabled is not None:
+        pm.update_provider(provider_id, api_key=api_key, base_url=base_url,
+                           name=name, enabled=enabled)
+
+    p = pm.get_provider(provider_id)
+    result: dict = {
+        "provider": provider_id,
+        "ok": False,
+        "imported": 0,
+        "models": 0,
+        "default_model": "",
+        "test": None,
+        "error": "",
+    }
+    if not p or not p.get("api_key_present"):
+        result["error"] = "No API key saved for this provider."
+        return result
+
+    try:
+        catalog_models = pm.fetch_provider_catalog(provider_id)
+    except Exception as e:
+        result["error"] = f"Could not list models: {e}"
+        return result
+
+    result["imported"] = pm.import_catalog_models(provider_id, catalog=catalog_models)
+    result["models"] = len(pm.list_models(provider_id))
+    default_ref = pm.ensure_default_model(provider_id)
+    result["default_model"] = default_ref
+
+    if run_test:
+        raw_model = default_ref[len(provider_id) + 1:] if default_ref else ""
+        test = await pm.test_connection(provider_id, raw_model)
+        result["test"] = test
+        if test.get("ok"):
+            result["ok"] = True
+        else:
+            # Keep the models: a 402/no-credit or rate-limit reply proves the
+            # key and catalog work, it just cannot complete a paid call yet.
+            result["error"] = test.get("error") or "Connection test failed."
+            result["ok"] = bool(result["models"])
+    else:
+        result["ok"] = bool(result["models"])
+    return result
+
+
+@router.post("/providers/{provider_id}/connect")
+async def connect_provider(provider_id: str, req: ProviderConnect):
+    return await _sync_provider(
+        provider_id, api_key=req.api_key, base_url=req.base_url, name=req.name,
+        enabled=True if req.api_key else None, run_test=req.test)
+
+
+@router.post("/providers/{provider_id}/sync")
+async def sync_provider(provider_id: str, test: bool = True):
+    return await _sync_provider(provider_id, run_test=test)
+
+
 # ---------------- models ----------------
 
 class ModelAdd(BaseModel):

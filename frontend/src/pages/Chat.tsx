@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { desktop } from "../desktop";
 import { getWorkspace, onWorkspace, setWorkspace, shortPath } from "../workspace";
@@ -79,6 +80,7 @@ function target(args: Record<string, unknown> = {}): string {
 }
 
 export default function Chat() {
+  const navigate = useNavigate();
   const [messages, setMessages] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -275,29 +277,41 @@ export default function Chat() {
           </div>
         </div>
         <div className="ml-auto flex items-center gap-2">
-          <select
-            className="input !w-auto max-w-[260px]"
-            value={model}
-            onChange={(e) => switchModel(e.target.value)}
-            title={model}
-          >
-            {!model && <option value="">model</option>}
-            {grouped.map(([provider, list]) => (
-              <optgroup key={provider} label={provider}>
-                {list.map((m) => (
-                  <option key={m.ref} value={m.ref}>{m.model}</option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-          <button
-            className="btn btn-ghost"
-            onClick={checkModel}
-            disabled={!model || checking}
-            title="Send a real test prompt directly to this model (no fallback)"
-          >
-            {checking ? "Testing…" : "Test"}
-          </button>
+          {models.length === 0 ? (
+            <button
+              className="btn btn-primary text-xs"
+              onClick={() => navigate("/models")}
+              title="Add a provider key and import its models"
+            >
+              Connect a model →
+            </button>
+          ) : (
+            <select
+              className="input !w-auto max-w-[260px]"
+              value={model}
+              onChange={(e) => switchModel(e.target.value)}
+              title={model}
+            >
+              {!model && <option value="">select model…</option>}
+              {grouped.map(([provider, list]) => (
+                <optgroup key={provider} label={provider}>
+                  {list.map((m) => (
+                    <option key={m.ref} value={m.ref}>{m.model}</option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          )}
+          {models.length > 0 && (
+            <button
+              className="btn btn-ghost"
+              onClick={checkModel}
+              disabled={!model || checking}
+              title="Send a real test prompt directly to this model (no fallback)"
+            >
+              {checking ? "Testing…" : "Test"}
+            </button>
+          )}
           <button className="btn btn-ghost" onClick={newChat} title="Clear app conversation">New chat</button>
         </div>
       </div>

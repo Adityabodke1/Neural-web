@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
-import { Badge, Bar, Card } from "../components/ui";
+import { Badge, Bar, Card, Spinner } from "../components/ui";
 
 interface ModelRow {
   model_ref: string;
@@ -35,114 +35,373 @@ interface Bench {
   source: string;
   tested_at: string;
 }
+interface SyncResult {
+  provider: string;
+  ok: boolean;
+  imported: number;
+  models: number;
+  default_model: string;
+  error: string;
+  test: { ok: boolean; model?: string; latency_ms?: number; error?: string } | null;
+}
+interface Status {
+  kind: "info" | "ok" | "warn" | "err";
+  msg: string;
+}
+
+const statusColor: Record<Status["kind"], string> = {
+  info: "var(--muted)",
+  ok: "var(--ok)",
+  warn: "var(--warn)",
+  err: "var(--err)",
+};
 
 export default function Models() {
   const [models, setModels] = useState<ModelRow[]>([]);
   const [providers, setProviders] = useState<ProviderRow[]>([]);
   const [bench, setBench] = useState<Bench[]>([]);
   const [err, setErr] = useState("");
+  const [keys, setKeys] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<Record<string, boolean>>({});
+  const [status, setStatus] = useState<Record<string, Status>>({});
+  const [query, setQuery] = useState("");
+  const [providerFilter, setProviderFilter] = useState("all");
   const [newModel, setNewModel] = useState({ provider: "groq", model_id: "" });
-  const [newKey, setNewKey] = useState({ id: "groq", key: "" });
+
+  const autoSynced = useRef<Set<string>>(new Set());
 
   useEffect(() => { load(); }, []);
 
-  function load() {
-    api.get<{ models: ModelRow[] }>("/usage").then((r) => setModels(r.models)).catch((e) => setErr(String(e)));
-    api.get<ProviderRow[]>("/providers").then(setProviders).catch(() => {});
-    api.get<Bench[]>("/benchmarks").then(setBench).catch(() => {});
+  async function load() {
+    try {
+      const [p, u, b] = await Promise.all([
+        api.get<ProviderRow[]>("/providers"),
+        api.get<{ models: ModelRow[] }>("/usage"),
+        api.get<Bench[]>("/benchmarks"),
+      ]);
+      setProviders(p);
+      setModels(u.models);
+      setBench(b);
+      setErr("");
+
+      // A saved key with zero imported models is the exact state that leaves
+      // Chat without a model picker. Import automatically (no paid test).
+      const counts = new Map<string, number>();
+      for (const m of u.models) counts.set(m.provider, (counts.get(m.provider) || 0) + 1);
+      for (const prov of p) {
+        if (
+          prov.api_key_present &&
+          prov.enabled &&
+          (counts.get(prov.id) || 0) === 0 &&
+          !autoSynced.current.has(prov.id)
+        ) {
+          autoSynced.current.add(prov.id);
+          void syncProvider(prov.id, false);
+        }
+      }
+    } catch (e) {
+      setErr(String(e));
+    }
   }
+
+  function setProviderStatus(id: string, s: Status) {
+    setStatus((prev) => ({ ...prev, [id]: s }));
+  }
+
+  function applyResult(id: string, r: SyncResult) {
+    if (r.ok) {
+      const testFailed = r.test && !r.test.ok;
+      const test = r.test?.ok
+        ? ` · test ok${r.test.latency_ms ? ` (${r.test.latency_ms}ms)` : ""}`
+        : "";
+      setProviderStatus(id, {
+        kind: testFailed ? "warn" : "ok",
+        msg:
+          `Imported ${r.imported} models · ${r.models} total` +
+          `${r.default_model ? ` · default ${r.default_model}` : ""}` +
+          (testFailed ? ` · live test failed: ${r.error}` : test),
+      });
+    } else if (r.models > 0) {
+      setProviderStatus(id, {
+        kind: "warn",
+        msg: `Imported ${r.models} models, but the live test failed: ${r.error}`,
+      });
+    } else {
+      setProviderStatus(id, { kind: "err", msg: r.error || "Sync failed." });
+    }
+  }
+
+  async function connectProvider(id: string, withTest: boolean) {
+    const key = (keys[id] || "").trim();
+    setBusy((b) => ({ ...b, [id]: true }));
+    setProviderStatus(id, {
+      kind: "info",
+      msg: key ? "Saving key and importing models…" : "Importing models…",
+    });
+    try {
+      const r = await api.post<SyncResult>(`/providers/${id}/connect`, {
+        api_key: key || undefined,
+        test: withTest,
+      });
+      if (key && r.ok !== undefined) setKeys((k) => ({ ...k, [id]: "" }));
+      applyResult(id, r);
+    } catch (e) {
+      setProviderStatus(id, { kind: "err", msg: `Save failed: ${e}` });
+    } finally {
+      setBusy((b) => ({ ...b, [id]: false }));
+      await load();
+    }
+  }
+
+  async function syncProvider(id: string, withTest: boolean) {
+    setBusy((b) => ({ ...b, [id]: true }));
+    setProviderStatus(id, {
+      kind: "info",
+      msg: withTest ? "Importing models and testing…" : "Importing models…",
+    });
+    try {
+      const r = await api.post<SyncResult>(`/providers/${id}/sync?test=${withTest}`);
+      applyResult(id, r);
+    } catch (e) {
+      setProviderStatus(id, { kind: "err", msg: `Sync failed: ${e}` });
+    } finally {
+      setBusy((b) => ({ ...b, [id]: false }));
+      await load();
+    }
+  }
+
+  const modelCount = useMemo(() => {
+    const c = new Map<string, number>();
+    for (const m of models) c.set(m.provider, (c.get(m.provider) || 0) + 1);
+    return c;
+  }, [models]);
+
+  const filteredModels = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return models.filter((m) => {
+      if (providerFilter !== "all" && m.provider !== providerFilter) return false;
+      if (!q) return true;
+      return (
+        m.model_ref.toLowerCase().includes(q) ||
+        (m.label || "").toLowerCase().includes(q)
+      );
+    });
+  }, [models, query, providerFilter]);
 
   const byModel: Record<string, Bench[]> = {};
   for (const b of bench) (byModel[b.model_ref] ??= []).push(b);
 
   return (
     <div className="space-y-5">
-      <h1 className="text-2xl font-bold text-slate-100">Models, Providers & Quotas</h1>
-      {err && <div className="glass p-3 text-sm text-rose-300">{err}</div>}
+      <div>
+        <h1 className="text-2xl font-bold" style={{ color: "var(--text)" }}>
+          Models, Providers &amp; Quotas
+        </h1>
+        <p className="mt-1 text-sm" style={{ color: "var(--muted)" }}>
+          Paste a key, then Save &amp; sync — the provider&apos;s live catalog is imported and a
+          default model is selected automatically.
+        </p>
+      </div>
+      {err && <div className="panel p-3 text-sm" style={{ color: "var(--err)" }}>{err}</div>}
 
       <Card title="Providers (keys stay server-side — masked here)">
-        <div className="space-y-2">
-          {providers.map((p) => (
-            <div key={p.id} className="flex flex-wrap items-center gap-3 rounded-lg border border-white/5 bg-white/[0.03] p-3 text-sm">
-              <span className="font-semibold text-slate-100">{p.name}</span>
-              <span className="text-xs text-slate-500">{p.kind}</span>
-              <span className="truncate text-xs text-slate-500">{p.base_url || "(custom endpoint)"}</span>
-              <span className="text-xs text-cyan-300/70">{p.api_key_masked || "no key"}</span>
-              <span className="text-[10px] uppercase text-slate-600">{p.key_source}</span>
-              <div className="flex-1" />
-              <input
-                type="password"
-                placeholder="paste API key…"
-                className="w-48 rounded border border-white/10 bg-black/30 px-2 py-1 text-xs outline-none focus:border-cyan-400/40"
-                onChange={(e) => setNewKey({ id: p.id, key: e.target.value })}
-              />
-              <button
-                onClick={() => api.patch(`/providers/${p.id}`, { api_key: newKey.id === p.id ? newKey.key : undefined })
-                  .then(load)}
-                className="rounded border border-cyan-400/30 bg-cyan-400/10 px-2 py-1 text-xs text-cyan-200">
-                Save
-              </button>
-              <button
-                onClick={() => api.post(`/providers/${p.id}/test?model_id=`).then((r: unknown) => alert(JSON.stringify(r)))
-                  .catch((e) => alert(`failed: ${e}`))}
-                className="rounded border border-white/10 px-2 py-1 text-xs text-slate-300">
-                Test
-              </button>
-            </div>
-          ))}
+        <div className="space-y-3">
+          {providers.map((p) => {
+            const count = modelCount.get(p.id) || 0;
+            const isBusy = !!busy[p.id];
+            const st = status[p.id];
+            return (
+              <div
+                key={p.id}
+                className="rounded-lg p-3 text-sm"
+                style={{ background: "var(--panel-2)", border: "1px solid var(--border)" }}
+              >
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="font-semibold" style={{ color: "var(--text)" }}>{p.name}</span>
+                  <span className="text-xs" style={{ color: "var(--faint)" }}>{p.kind}</span>
+                  <span className="truncate text-xs" style={{ color: "var(--faint)" }}>
+                    {p.base_url || "(custom endpoint)"}
+                  </span>
+                  {p.api_key_present ? (
+                    <Badge status="ok" />
+                  ) : (
+                    <Badge status="missing" />
+                  )}
+                  <span className="text-xs" style={{ color: "var(--muted)" }}>
+                    {p.api_key_masked || "no key"}
+                  </span>
+                  <span className="text-[10px] uppercase" style={{ color: "var(--faint)" }}>
+                    {p.key_source}
+                  </span>
+                  <span
+                    className="rounded-full px-2 py-0.5 text-[11px]"
+                    style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+                  >
+                    {count} model{count === 1 ? "" : "s"}
+                  </span>
+                  <div className="flex-1" />
+                  <input
+                    type="password"
+                    placeholder={p.api_key_present ? "replace API key…" : "paste API key…"}
+                    className="input w-52 text-xs"
+                    value={keys[p.id] || ""}
+                    onChange={(e) => setKeys((k) => ({ ...k, [p.id]: e.target.value }))}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !isBusy) void connectProvider(p.id, true);
+                    }}
+                  />
+                  <button
+                    className="btn btn-primary text-xs"
+                    disabled={isBusy}
+                    onClick={() => void connectProvider(p.id, true)}
+                    title="Save the key (if any), import the live catalog and run a real test"
+                  >
+                    {isBusy ? "Working…" : "Save & sync"}
+                  </button>
+                  <button
+                    className="btn text-xs"
+                    disabled={isBusy || !p.api_key_present}
+                    onClick={() => void syncProvider(p.id, false)}
+                    title="Re-import the provider catalog using the saved key"
+                  >
+                    Sync models
+                  </button>
+                  <button
+                    className="btn text-xs"
+                    disabled={isBusy || !p.api_key_present}
+                    onClick={() => void syncProvider(p.id, true)}
+                    title="Import the catalog and run a real chat test"
+                  >
+                    Test
+                  </button>
+                </div>
+                {isBusy && (
+                  <div className="mt-2">
+                    <Spinner label="Talking to the provider…" />
+                  </div>
+                )}
+                {st && !isBusy && (
+                  <div className="mt-2 text-xs" style={{ color: statusColor[st.kind] }}>
+                    {st.msg}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       </Card>
 
       <Card title="Models — token quotas (bars update after every API request)">
-        <div className="space-y-2">
-          {models.map((m) => (
-            <div key={m.model_ref} className="rounded-lg border border-white/5 bg-white/[0.03] p-3">
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <input
+            className="input flex-1 text-xs"
+            placeholder="Search models by id or label…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <select
+            className="input !w-auto text-xs"
+            value={providerFilter}
+            onChange={(e) => setProviderFilter(e.target.value)}
+          >
+            <option value="all">All providers</option>
+            {providers.map((p) => (
+              <option key={p.id} value={p.id}>{p.name}</option>
+            ))}
+          </select>
+          <span className="text-xs" style={{ color: "var(--faint)" }}>
+            {filteredModels.length} of {models.length}
+          </span>
+        </div>
+
+        <div className="max-h-[460px] space-y-2 overflow-y-auto pr-1">
+          {filteredModels.map((m) => (
+            <div
+              key={m.model_ref}
+              className="rounded-lg p-3"
+              style={{ background: "var(--panel-2)", border: "1px solid var(--border)" }}
+            >
               <div className="flex flex-wrap items-center gap-2 text-sm">
-                <span className="font-semibold text-slate-100">{m.model_ref}</span>
-                {m.is_default && <span className="rounded bg-fuchsia-400/10 px-2 py-0.5 text-[10px] font-bold text-fuchsia-300">DEFAULT</span>}
-                <span className="text-xs text-slate-500">{m.provider} · {m.quota.used_calls} calls · {m.quota.source}</span>
+                <span className="font-semibold" style={{ color: "var(--text)" }}>{m.model_ref}</span>
+                {m.is_default && (
+                  <span
+                    className="rounded px-2 py-0.5 text-[10px] font-bold"
+                    style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+                  >
+                    DEFAULT
+                  </span>
+                )}
+                <span className="text-xs" style={{ color: "var(--faint)" }}>
+                  {m.provider} · {m.quota.used_calls} calls · {m.quota.source}
+                </span>
               </div>
               <div className="mt-2"><Bar used={m.quota.used_tokens} limit={m.quota.limit_tokens} /></div>
               <div className="mt-2 flex gap-2">
+                {!m.is_default && (
+                  <button
+                    className="btn text-xs"
+                    onClick={() => api.post(`/models/${m.model_ref}/default`).then(load)}
+                  >
+                    set default
+                  </button>
+                )}
                 <button
-                  onClick={() => api.post(`/models/${m.model_ref}/default`).then(load)}
-                  className="rounded border border-white/10 px-2 py-1 text-xs text-slate-300">set default</button>
-                <button
+                  className="btn text-xs"
+                  style={{ color: "var(--err)", borderColor: "rgba(224,108,117,0.3)" }}
                   onClick={() => api.del(`/models/${m.model_ref}`).then(load)}
-                  className="rounded border border-rose-400/20 px-2 py-1 text-xs text-rose-300/80">remove</button>
+                >
+                  remove
+                </button>
               </div>
             </div>
           ))}
-          {models.length === 0 && <div className="text-sm text-slate-500">No models configured.</div>}
+          {filteredModels.length === 0 && (
+            <div className="text-sm" style={{ color: "var(--muted)" }}>
+              {models.length === 0
+                ? "No models yet — paste a key above and press Save & sync."
+                : "No models match this search."}
+            </div>
+          )}
         </div>
-        <div className="mt-4 flex gap-2">
+
+        <div className="mt-4 flex flex-wrap gap-2">
           <select
             value={newModel.provider}
             onChange={(e) => setNewModel({ ...newModel, provider: e.target.value })}
-            className="rounded border border-white/10 bg-black/30 px-2 py-1.5 text-xs">
+            className="input !w-auto text-xs"
+          >
             {providers.map((p) => <option key={p.id} value={p.id}>{p.id}</option>)}
           </select>
           <input
             value={newModel.model_id}
             onChange={(e) => setNewModel({ ...newModel, model_id: e.target.value })}
             placeholder="model id (e.g. openai/gpt-oss-120b)"
-            className="flex-1 rounded border border-white/10 bg-black/30 px-2 py-1.5 text-xs outline-none focus:border-cyan-400/40" />
+            className="input flex-1 text-xs"
+          />
           <button
-            onClick={() => api.post("/models", { ...newModel, is_default: true }).then(() => { setNewModel({ ...newModel, model_id: "" }); load(); })}
-            className="rounded bg-cyan-400/20 px-3 py-1.5 text-xs font-bold text-cyan-100">+ Add model</button>
+            className="btn btn-primary text-xs"
+            onClick={() => api.post("/models", { ...newModel, is_default: true }).then(() => {
+              setNewModel({ ...newModel, model_id: "" });
+              load();
+            })}
+          >
+            + Add model manually
+          </button>
         </div>
       </Card>
 
       <Card title="Capability benchmarks (measured)">
         {Object.keys(byModel).length === 0 ? (
-          <div className="text-sm text-slate-500">No benchmarks yet — run <code className="text-cyan-300">neural-web benchmarks --run provider/model</code></div>
+          <div className="text-sm" style={{ color: "var(--muted)" }}>
+            No benchmarks yet — run <code style={{ color: "var(--accent)" }}>neural-web benchmarks --run provider/model</code>
+          </div>
         ) : (
           Object.entries(byModel).map(([ref, rows]) => (
             <div key={ref} className="mb-4">
-              <div className="mb-1 text-sm font-semibold text-slate-200">{ref}</div>
+              <div className="mb-1 text-sm font-semibold" style={{ color: "var(--text)" }}>{ref}</div>
               {rows.map((b) => (
                 <div key={b.capability} className="flex items-center gap-3 py-1 text-xs">
-                  <span className="w-52 text-slate-400">{b.capability}</span>
+                  <span className="w-52" style={{ color: "var(--muted)" }}>{b.capability}</span>
                   <div className="flex-1"><Bar used={b.score} limit={10} /></div>
                   <Badge status={b.source} />
                 </div>

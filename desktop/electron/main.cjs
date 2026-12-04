@@ -243,39 +243,6 @@ function stopBackend() {
 
 /* ----------------------------------------------------------------- windows */
 
-function splashHtml() {
-  return `<!doctype html>
-<html><head><meta charset="utf-8"><title>${APP_NAME}</title>
-<style>
-  html,body{height:100%;margin:0;background:#05070d;color:#e5e7eb;
-    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Ubuntu,sans-serif;
-    overflow:hidden;user-select:none}
-  .wrap{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px}
-  .mark{width:74px;height:74px;border-radius:20px;position:relative;
-    background:radial-gradient(circle at 30% 25%,#22d3ee33,transparent 55%),
-      linear-gradient(145deg,#0e1726,#05070d);
-    border:1px solid #22d3ee44;box-shadow:0 0 44px #22d3ee22, inset 0 0 24px #22d3ee12}
-  .mark:before{content:"";position:absolute;inset:19px;border-radius:50%;
-    border:1px solid #22d3ee88;box-shadow:0 0 18px #22d3ee55}
-  .mark:after{content:"";position:absolute;left:50%;top:50%;width:7px;height:7px;
-    margin:-3.5px;border-radius:50%;background:#22d3ee;box-shadow:0 0 14px #22d3ee}
-  h1{margin:0;font-size:15px;letter-spacing:.32em;font-weight:600;color:#f1f5f9}
-  .sub{font-size:10px;letter-spacing:.22em;color:#64748b;text-transform:uppercase}
-  .bar{width:210px;height:2px;background:#0f172a;border-radius:2px;overflow:hidden}
-  .bar i{display:block;width:38%;height:100%;border-radius:2px;background:linear-gradient(90deg,#0891b2,#22d3ee);
-    animation:slide 1.25s ease-in-out infinite}
-  @keyframes slide{0%{transform:translateX(-110%)}100%{transform:translateX(390%)}}
-  #status{font-size:11px;color:#64748b;min-height:14px}
-</style></head>
-<body><div class="wrap">
-  <div class="mark"></div>
-  <h1>NEURAL WEB</h1>
-  <div class="sub">Autonomous AI Intelligence</div>
-  <div class="bar"><i></i></div>
-  <div id="status">Starting the local engine…</div>
-</div></body></html>`;
-}
-
 function setSplashStatus(text) {
   splashStatus = text;
   if (!splashWindow || splashWindow.isDestroyed()) return;
@@ -288,18 +255,16 @@ function setSplashStatus(text) {
 
 function createSplash() {
   splashWindow = new BrowserWindow({
-    width: 420,
-    height: 300,
+    width: 480,
+    height: 320,
     frame: false,
     resizable: false,
     show: false,
-    backgroundColor: "#05070d",
+    backgroundColor: "#0a0b0e",
     icon: iconPath(),
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
-  splashWindow.loadURL(
-    "data:text/html;charset=utf-8," + encodeURIComponent(splashHtml())
-  );
+  splashWindow.loadFile(path.join(__dirname, "splash.html"));
   splashWindow.webContents.on("did-finish-load", () => setSplashStatus(splashStatus));
   splashWindow.once("ready-to-show", () => splashWindow.show());
 }

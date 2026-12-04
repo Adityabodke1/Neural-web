@@ -84,6 +84,19 @@ Run the desktop shell against the source checkout during development:
 scripts/dev-desktop.sh
 ```
 
+### Connect a model
+
+1. Open **Models** in the sidebar.
+2. Paste your provider API key and press **Save & sync**.
+3. The app imports the provider's live catalog and selects a default model —
+   a verified free model when the provider publishes per-model pricing (for
+   example OpenRouter).
+4. Open **Chat**: the model picker is now available.
+
+If a key was saved but no models were imported yet, the app syncs automatically
+the next time the Models page opens. A live test that fails for lack of credits
+still keeps the imported models, so the picker keeps working.
+
 ### Where the app stores data
 
 The installed app keeps writable files in a per-user folder so it never writes

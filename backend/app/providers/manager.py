@@ -129,13 +129,15 @@ def _adapter_for(provider_id: str):
 
 def add_model(provider_id: str, model_id: str, label: str = "",
               context_tokens: int | None = None, is_default: bool = False,
-              task: str | None = None, source: str = "manual") -> dict:
+              task: str | None = None, source: str = "manual",
+              enrich: bool = True) -> dict:
     if not get_provider(provider_id):
         raise ValueError(f"unknown provider {provider_id}")
     # Enrich with the official context window from the provider's live catalog
     # when the caller didn't specify one (best-effort; stays None if the
-    # catalog is unavailable — never guessed).
-    if context_tokens is None:
+    # catalog is unavailable — never guessed). Callers that already hold the
+    # catalog (bulk import) pass enrich=False to avoid one fetch per model.
+    if context_tokens is None and enrich:
         try:
             for entry in fetch_provider_catalog(provider_id):
                 if entry.get("model_id") == model_id and entry.get("context_tokens"):
@@ -306,15 +308,17 @@ def fetch_provider_catalog(provider_id: str) -> list[dict]:
     return adapter.list_models()
 
 
-def import_catalog_models(provider_id: str, prefixes: list[str] = []) -> int:
+def import_catalog_models(provider_id: str, prefixes: list[str] = [],
+                          catalog: list[dict] | None = None) -> int:
     """Import provider catalog entries matching prefixes ('' = all).
     Skips known non-chat models (guardrails, TTS, ASR, embeddings) — they
-    would only pollute the failover chain."""
+    would only pollute the failover chain. Pass ``catalog`` to reuse a list
+    that was already fetched (avoids a second network round-trip)."""
     import re as _re
     skip = _re.compile(
         r"safeguard|prompt-guard|guard-2|whisper|orpheus|tts|embed|moderation|"
         r"distil-whisper|playai", _re.IGNORECASE)
-    models = fetch_provider_catalog(provider_id)
+    models = catalog if catalog is not None else fetch_provider_catalog(provider_id)
     n = 0
     for m in models:
         mid = m["model_id"]
@@ -323,9 +327,44 @@ def import_catalog_models(provider_id: str, prefixes: list[str] = []) -> int:
         if skip.search(mid):
             continue
         add_model(provider_id, mid, label=m.get("label") or mid,
-                  context_tokens=m.get("context_tokens"), source="catalog")
+                  context_tokens=m.get("context_tokens"), source="catalog",
+                  enrich=False)
         n += 1
     return n
+
+
+def free_model_ids(provider_id: str) -> set[str]:
+    """Verified zero-cost model ids for a provider (currently OpenRouter).
+
+    Uses OpenRouter's public pricing metadata; returns an empty set when the
+    provider has no per-model pricing data or the fetch fails. Never guesses.
+    """
+    if provider_id != "openrouter":
+        return set()
+    try:
+        return {m["model_id"] for m in _openrouter_free_models() if m.get("model_id")}
+    except Exception:
+        return set()
+
+
+def ensure_default_model(provider_id: str | None = None) -> str:
+    """Make sure an enabled default model exists; return its ref (or '').
+
+    Prefers a verified free model when the provider publishes per-model
+    pricing, so a fresh OpenRouter connection does not default to a paid model
+    the account cannot afford.
+    """
+    models = list_models(provider_id)
+    for m in models:
+        if m.get("is_default") and m.get("enabled"):
+            return m["id"]
+    enabled = [m for m in models if m.get("enabled")]
+    if not enabled:
+        return ""
+    free_ids = free_model_ids(provider_id) if provider_id else set()
+    choice = next((m for m in enabled if m.get("model_id") in free_ids), enabled[0])
+    set_default_model(choice["id"])
+    return choice["id"]
 
 
 # ---------------------------------------------------------------- free models
