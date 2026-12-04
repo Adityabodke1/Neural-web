@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { api } from "../api";
 import { Badge, Card } from "../components/ui";
 
@@ -37,6 +37,8 @@ export default function Agent() {
     api.get<{ folders: Folder[] }>("/computer/folders").then((r) => setFolders(r.folders)).catch(() => {});
   }
 
+  const eventSourceRef = useRef<EventSource | null>(null);
+
   async function start() {
     setErr("");
     setRunning(true);
@@ -45,6 +47,7 @@ export default function Agent() {
       const res = await api.post<{ task_id: number; progress_session: string }>(
         "/computer/tasks/start", { prompt, workspace: ws });
       const es = new EventSource(`/api/research/${res.progress_session}/events`);
+      eventSourceRef.current = es;
       es.onmessage = (m) => {
         const evt = JSON.parse(m.data);
         const line =
@@ -61,6 +64,13 @@ export default function Agent() {
       setErr(String(e));
       setRunning(false);
     }
+  }
+
+  function stopAgent() {
+    eventSourceRef.current?.close();
+    eventSourceRef.current = null;
+    setRunning(false);
+    setLive([]);
   }
 
   return (
@@ -101,6 +111,12 @@ export default function Agent() {
               <option key={f.path} value={f.path}>{f.path}</option>
             ))}
           </select>
+          <button
+            disabled={running}
+            onClick={stopAgent}
+            className="rounded-lg bg-gray-600 px-4 py-2 text-sm font-medium text-slate-300 disabled:opacity-40">
+            ⏹ Stop
+          </button>
           <button
             disabled={running || !prompt.trim() || !ws}
             onClick={start}

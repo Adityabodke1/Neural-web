@@ -731,9 +731,6 @@ export default function Chat() {
               </button>
             </div>
           </div>
-          <div className="mt-2 text-center text-[11px]" style={{ color: "var(--faint)" }}>
-            Enter to send · Shift+Enter for a new line · type !command to run a terminal command · paste or drop files to attach · saved to ~/.neuralweb/conversations.jsonl
-          </div>
         </div>
       </div>
 

@@ -57,12 +57,6 @@ export default function App() {
         style={{ borderColor: "var(--border)" }}>
         <div className="flex items-center gap-2.5 px-2">
           <Logo size={32} />
-          <div>
-            <div className="text-[15px] font-semibold tracking-tight">NEURAL WEB</div>
-            <div className="mt-0.5 text-[10px] uppercase tracking-[0.18em]" style={{ color: "var(--faint)" }}>
-              Aditya Bodke
-            </div>
-          </div>
         </div>
 
         <nav className="mt-6 flex flex-1 flex-col gap-5">
@@ -115,30 +109,7 @@ export default function App() {
 
       {/* main */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* mobile bar */}
-        <div className="glass-bar border-b px-4 py-2 md:hidden" style={{ borderColor: "var(--border)" }}>
-          <div className="mb-2 flex items-center justify-between">
-            <span className="flex items-center gap-2 text-sm font-semibold">
-              <Logo size={24} /> NEURAL WEB
-            </span>
-            <span className="text-[10px] uppercase tracking-widest" style={{ color: "var(--faint)" }}>
-              ADITYA BODKE
-            </span>
-          </div>
-          <div className="flex gap-1 overflow-x-auto pb-1">
-            {ALL.map((n) => (
-              <NavLink key={n.to} to={n.to} end={n.to === "/"}
-                className="whitespace-nowrap rounded-md px-2 py-1 text-xs"
-                style={({ isActive }) => ({
-                  background: isActive ? "var(--panel-3)" : "var(--panel-2)",
-                  color: isActive ? "var(--text)" : "var(--muted)",
-                })}>
-                {n.label}
-              </NavLink>
-            ))}
-          </div>
-        </div>
-
+        {/* main */}
         <main className={isChat ? "h-0 flex-1 overflow-hidden" : "min-h-0 flex-1 overflow-y-auto"}>
           <div
             key={location.pathname}

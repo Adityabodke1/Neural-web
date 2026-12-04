@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-/* NEURAL WEB app — same calm dark palette, with soft glass + motion. */
+/* NEURAL WEB app — same calm dark palette, with liquid glass + motion. */
 :root {
   color-scheme: dark;
   --bg: #0e0f12;
@@ -20,27 +20,10 @@
   --glass: rgba(20, 22, 26, 0.72);
   --glass-strong: rgba(20, 22, 26, 0.86);
   --hairline: rgba(255, 255, 255, 0.055);
+  --liquid-gradient: conic-gradient(from 180deg at 30% 30%, #2a2f40, #1e2230, #2a2f40, #1e2230);
 }
-
-html, body, #root { height: 100%; }
-
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
-    "Helvetica Neue", Arial, sans-serif;
-  -webkit-font-smoothing: antialiased;
-}
-
-code, pre, .mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
-
-::selection { background: rgba(139, 157, 255, 0.28); }
 
 /* ---------------------------------------------------------------- ambient */
-/* Very subtle accent light in the far corners — same palette, just depth. */
 .app-bg {
   background:
     radial-gradient(1000px 460px at 100% -8%, rgba(139, 157, 255, 0.07), transparent 62%),
@@ -48,14 +31,26 @@ code, pre, .mono {
     var(--bg);
 }
 
-/* ---------------------------------------------------------------- glass */
-.glass-bar {
-  background: var(--glass);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-  border-color: rgba(38, 42, 49, 0.72) !important;
+/* ---------------------------------------------------------------- liquid glass */
+.liquid-glass {
+  background:
+    var(--glass),
+    var(--liquid-gradient);
+  background-size: 200% 200%;
+  animation: liquid-shift 8s ease infinite;
+  backdrop-filter: blur(12px) saturate(120%);
+  -webkit-backdrop-filter: blur(12px) saturate(120%);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: inset 0 1px 0 var(--hairline), 0 20px 60px -35px rgba(0, 0, 0, 0.9);
 }
 
+@keyframes liquid-shift {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+
+/* glass surfaces with liquid overlay */
 .glass {
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0) 55%),
@@ -65,10 +60,28 @@ code, pre, .mono {
   border: 1px solid var(--border);
   border-radius: 12px;
   box-shadow: inset 0 1px 0 var(--hairline), 0 16px 40px -30px rgba(0, 0, 0, 0.9);
+  position: relative;
 }
+
+.glass::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--liquid-gradient);
+  opacity: 0.15;
+  border-radius: 12px;
+  animation: glass-shift 6s ease infinite;
+}
+
+@keyframes glass-shift {
+  0%, 100% { transform: translate(0, 0); }
+  50% { transform: translate(4px, 4px); }
+}
+
 .glass-hover { transition: border-color 0.18s ease, background 0.18s ease, transform 0.18s ease; }
 .glass-hover:hover { border-color: var(--border-strong); }
 
+/* panels */
 .panel {
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.028), rgba(255, 255, 255, 0) 55%),
@@ -87,7 +100,7 @@ code, pre, .mono {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.025);
 }
 
-/* interactive cards lift a touch on hover */
+/* interactive cards lift */
 .card-lift {
   transition: transform 0.2s cubic-bezier(0.2, 0.7, 0.2, 1),
     border-color 0.2s ease, box-shadow 0.2s ease;
@@ -168,12 +181,27 @@ code, pre, .mono {
   0%, 100% { opacity: 0.45; }
   50% { opacity: 1; }
 }
+@keyframes float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+@keyframes glow-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+@keyframes bounce {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-8px); }
+}
 
 .page-enter { animation: fade-up 0.3s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
 .msg-in { animation: fade-up 0.22s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
 .modal-in { animation: scale-in 0.18s ease-out both; }
 .slide-in { animation: slide-in 0.18s ease-out; }
 .pulse-dot { animation: soft-pulse 1.8s ease-in-out infinite; }
+.float { animation: float 3s ease-in-out infinite; }
+.glow-pulse { animation: glow-pulse 2s ease-in-out infinite; }
+.bounce { animation: bounce 2s ease-in-out infinite; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
