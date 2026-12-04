@@ -102,6 +102,9 @@ export default function Chat() {
   const [picker, setPicker] = useState(false);
   const [notice, setNotice] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [termOpen, setTermOpen] = useState(false);
+  const [termCmd, setTermCmd] = useState("");
+  const [termOut, setTermOut] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const idRef = useRef(1);
@@ -266,6 +269,41 @@ export default function Chat() {
       setNotice(`✗ test failed: ${String(e)}`);
     } finally {
       setChecking(false);
+    }
+  }
+
+  async function runTerminal() {
+    const command = termCmd.trim();
+    if (!command || busy) return;
+    if (!workspace) {
+      setNotice("Choose a folder first (folder button below) so the command has a safe workspace.");
+      setPicker(true);
+      return;
+    }
+    setNotice("");
+    setBusy(true);
+    setTermOut(`$ ${command}\n…`);
+    try {
+      const r = await api.post<{
+        exit_code: number | null;
+        stdout: string;
+        timed_out: boolean;
+        sandbox_mode?: string;
+      }>("/computer/terminal/execute", {
+        workspace,
+        command,
+        timeout_seconds: 120,
+      });
+      const body = (r.stdout || "").trim() || "(no output)";
+      const status = r.timed_out ? "timed out" : `exit ${r.exit_code ?? "?"}`;
+      setTermOut(
+        `$ ${command}\n${body}\n\n[${status}${r.sandbox_mode ? ` · ${r.sandbox_mode}` : ""}]`
+      );
+      setTermCmd("");
+    } catch (e) {
+      setTermOut(`$ ${command}\n${String(e)}`);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -527,6 +565,52 @@ export default function Chat() {
                 ))}
               </div>
             )}
+            {termOpen && mode === "chat" && (
+              <div
+                className="mb-2 rounded-md border p-2"
+                style={{ borderColor: "var(--border-strong)", background: "var(--panel-2)" }}
+              >
+                <div className="flex items-center gap-2">
+                  <span className="mono text-xs" style={{ color: "var(--accent)" }}>$</span>
+                  <input
+                    value={termCmd}
+                    onChange={(e) => setTermCmd(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void runTerminal();
+                      }
+                    }}
+                    placeholder={workspace
+                      ? "Run a shell command in the selected folder…"
+                      : "Choose a folder first, then run a command…"}
+                    className="input flex-1 text-xs"
+                  />
+                  <button
+                    className="btn btn-primary text-xs"
+                    onClick={() => void runTerminal()}
+                    disabled={busy || !termCmd.trim()}
+                  >
+                    Run
+                  </button>
+                  <button
+                    className="btn btn-ghost text-xs"
+                    onClick={() => setTermOpen(false)}
+                    title="Close terminal"
+                  >
+                    ✕
+                  </button>
+                </div>
+                {termOut && (
+                  <pre
+                    className="mono mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded p-2 text-[11px]"
+                    style={{ background: "var(--bg)", color: "var(--text)" }}
+                  >
+                    {termOut}
+                  </pre>
+                )}
+              </div>
+            )}
             <textarea
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -563,6 +647,14 @@ export default function Chat() {
                   e.target.value = "";
                 }}
               />
+              <button
+                className={`btn text-xs ${termOpen ? "btn-primary" : "btn-ghost"}`}
+                onClick={() => setTermOpen((v) => !v)}
+                disabled={mode === "agent"}
+                title="Run terminal commands in the selected folder"
+              >
+                Terminal
+              </button>
               <button
                 className="btn btn-ghost text-xs"
                 onClick={() => fileRef.current?.click()}
