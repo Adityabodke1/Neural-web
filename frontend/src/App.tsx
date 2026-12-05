@@ -10,7 +10,6 @@ import Models from "./pages/Models";
 import History from "./pages/History";
 import Agent from "./pages/Agent";
 import Settings from "./pages/Settings";
-import { Logo } from "./components/Logo";
 import { getWorkspace, onWorkspace, shortPath } from "./workspace";
 
 const NAV: { section: string; items: { to: string; label: string }[] }[] = [
@@ -41,7 +40,7 @@ const NAV: { section: string; items: { to: string; label: string }[] }[] = [
   },
 ];
 
-const VERSION = "v3.0.0";
+const VERSION = "v3.0.1";
 
 export default function App() {
   const location = useLocation();
@@ -79,47 +78,13 @@ export default function App() {
           zIndex: 20,
         }}
       >
-        {/* brand */}
-        <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "0 8px" }}>
-          <Logo size={34} />
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 15, fontWeight: 700, letterSpacing: "-0.01em" }}>
-              NEURAL WEB
-            </div>
-            <div
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 6,
-                marginTop: 3,
-                fontSize: 10,
-                letterSpacing: "0.12em",
-                textTransform: "uppercase",
-                color: "var(--faint)",
-              }}
-            >
-              <span
-                className="pulse-dot"
-                style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: 999,
-                  background: "var(--ok)",
-                  display: "inline-block",
-                }}
-              />
-              {VERSION} · local
-            </div>
-          </div>
-        </div>
-
         {/* workspace */}
         <button
           className="glass-hover"
           onClick={() => (window.location.href = "/")}
           title={ws || "no folder selected"}
           style={{
-            marginTop: 18,
+            marginTop: 4,
             width: "100%",
             textAlign: "left",
             border: "1px solid var(--border)",
@@ -209,7 +174,7 @@ export default function App() {
             className="pulse-dot"
             style={{ width: 6, height: 6, borderRadius: 999, background: "var(--accent)", display: "inline-block" }}
           />
-          engine ready · free-tier friendly
+          engine ready · {VERSION}
         </div>
       </aside>
 
