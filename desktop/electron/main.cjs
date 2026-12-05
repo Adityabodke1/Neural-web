@@ -322,7 +322,7 @@ function createMainWindow() {
     mainWindow = null;
   });
 
-  mainWindow.loadURL(backendUrl);
+  mainWindow.loadURL(`${backendUrl}/?build=${encodeURIComponent(APP_VERSION)}-${Date.now()}`);
 }
 
 /* -------------------------------------------------------------------- menu */

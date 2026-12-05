@@ -54,7 +54,7 @@ export default function App() {
     <div className="app-bg flex h-full min-h-screen">
       {/* sidebar */}
       <aside className="glass-bar flex h-screen w-56 shrink-0 flex-col border-r px-3 py-4"
-        style={{ borderColor: "var(--border)" }}>
+        style={{ borderColor: "var(--border-strong)", background: "var(--panel)", position: "relative", zIndex: 20 }}>
         <div className="flex items-center gap-2.5 px-2">
           <Logo size={32} />
           <div>
@@ -109,7 +109,7 @@ export default function App() {
         </button>
 
         <div className="mt-3 px-2 text-[10px]" style={{ color: "var(--faint)" }}>
-          v2.1 · local · free-tier friendly
+          v2.2.0 · local · free-tier friendly
         </div>
       </aside>
 

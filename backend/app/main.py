@@ -20,7 +20,7 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-app = FastAPI(title="NEURAL WEB", version="2.1.3",
+app = FastAPI(title="NEURAL WEB", version="2.2.0",
               description="Autonomous AI Web Research, Scraping & Development Engine")
 
 app.add_middleware(
@@ -45,7 +45,7 @@ async def startup() -> None:
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "NEURAL WEB", "version": "2.1.3"}
+    return {"status": "ok", "app": "NEURAL WEB", "version": "2.2.0"}
 
 
 # ---- serve the built dashboard (frontend/dist) when available ----
