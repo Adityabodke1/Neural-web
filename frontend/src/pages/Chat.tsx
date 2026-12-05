@@ -482,7 +482,7 @@ export default function Chat() {
   return (
     <div
       className="flex h-full min-h-0 flex-col"
-      style={{ height: "100%", minHeight: 0, display: "flex", flexDirection: "column" }}
+      style={{ height: "100%", minHeight: 0, display: "flex", flexDirection: "column", position: "relative" }}
     >
       {/* header */}
       <div
@@ -540,7 +540,7 @@ export default function Chat() {
       {/* messages */}
       <div
         className="min-h-0 flex-1 overflow-y-auto px-6 py-5"
-        style={{ flex: 1, minHeight: 0, overflowY: "auto" }}
+        style={{ flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", paddingBottom: 190 }}
       >
         <div className="mx-auto flex max-w-3xl flex-col gap-5">
           {messages.length === 0 && !run && (
@@ -556,15 +556,23 @@ export default function Chat() {
         </div>
       </div>
 
-      {/* composer */}
+      {/* composer — floating liquid glass */}
       <div
-        className="glass-bar border-t px-6 py-4"
-        style={{ borderColor: "var(--border)", flexShrink: 0 }}
+        style={{
+          position: "absolute",
+          left: 0,
+          right: 0,
+          bottom: 0,
+          padding: "10px 24px 18px",
+          zIndex: 20,
+          background: "transparent",
+          pointerEvents: "none",
+        }}
       >
-        <div className="mx-auto max-w-3xl">
+        <div className="mx-auto max-w-3xl" style={{ pointerEvents: "auto" }}>
           {notice && <div className="mb-2 text-xs" style={{ color: "var(--warn)" }}>{notice}</div>}
           <div
-            className="panel p-3"
+            className="composer-float p-3"
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               e.preventDefault();
