@@ -532,7 +532,7 @@ export default function Chat() {
       </div>
 
       {/* messages */}
-      <div className="flex-1 overflow-y-auto px-6 pb-20 py-5" style={{ paddingBottom: 80 }}>
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
         <div className="mx-auto flex max-w-3xl flex-col gap-5">
           {messages.length === 0 && !run && (
             <Empty onPick={() => setPicker(true)} workspace={workspace} />
@@ -548,7 +548,7 @@ export default function Chat() {
       </div>
 
       {/* composer */}
-      <div className="glass-bar border-t fixed bottom-0 left-0 right-0 px-6 py-4" style={{ borderColor: "var(--border)", zIndex: 10, background: "var(--panel-2)" }}>
+      <div className="glass-bar border-t px-6 py-4" style={{ borderColor: "var(--border)" }}>
         <div className="mx-auto max-w-3xl">
           {notice && <div className="mb-2 text-xs" style={{ color: "var(--warn)" }}>{notice}</div>}
           <div

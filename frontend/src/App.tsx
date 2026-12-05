@@ -53,8 +53,8 @@ export default function App() {
   return (
     <div className="app-bg flex h-full min-h-screen">
       {/* sidebar */}
-      <aside className="glass-bar h-screen w-56 shrink-0 flex-col border-r px-3 py-4"
-        style={{ borderColor: "var(--border)", background: "var(--glass)", backdropFilter: "blur(12px)" }}>
+      <aside className="glass-bar hidden h-screen w-56 shrink-0 flex-col border-r px-3 py-4 md:flex"
+        style={{ borderColor: "var(--border)" }}>
         <div className="flex items-center gap-2.5 px-2">
           <Logo size={32} />
         </div>
@@ -88,14 +88,19 @@ export default function App() {
           ))}
         </nav>
 
-        <div className="mt-3 flex items-center gap-2 px-2">
+        <button
+          className="glass-hover mt-3 rounded-md border px-2.5 py-2 text-left"
+          style={{ borderColor: "var(--border)", background: "var(--panel-2)" }}
+          onClick={() => (window.location.href = "/")}
+          title={ws || "no folder selected"}
+        >
           <div className="text-[10px] uppercase tracking-[0.14em]" style={{ color: "var(--faint)" }}>
             Building in
           </div>
           <div className="mono mt-0.5 truncate text-[11.5px]" style={{ color: ws ? "var(--text)" : "var(--muted)" }}>
             {ws ? shortPath(ws, 26) : "choose a folder"}
           </div>
-        </div>
+        </button>
 
         <div className="mt-3 px-2 text-[10px]" style={{ color: "var(--faint)" }}>
           v2.1 · local · free-tier friendly
@@ -103,11 +108,35 @@ export default function App() {
       </aside>
 
       {/* main */}
-      <div className="flex min-w-0 flex-1 flex-col min-h-screen">
-        <main className={isChat ? "flex-1 overflow-y-auto" : "min-h-0 flex-1 overflow-y-auto"}>
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* mobile bar */}
+        <div className="glass-bar border-b px-4 py-2 md:hidden" style={{ borderColor: "var(--border)" }}>
+          <div className="mb-2 flex items-center justify-between">
+            <span className="flex items-center gap-2 text-sm font-semibold">
+              <Logo size={24} /> NEURAL WEB
+            </span>
+            <span className="text-[10px] uppercase tracking-widest" style={{ color: "var(--faint)" }}>
+              ADITYA BODKE
+            </span>
+          </div>
+          <div className="flex gap-1 overflow-x-auto pb-1">
+            {ALL.map((n) => (
+              <NavLink key={n.to} to={n.to} end={n.to === "/"}
+                className="whitespace-nowrap rounded-md px-2 py-1 text-xs"
+                style={({ isActive }) => ({
+                  background: isActive ? "var(--panel-3)" : "var(--panel-2)",
+                  color: isActive ? "var(--text)" : "var(--muted)",
+                })}>
+                {n.label}
+              </NavLink>
+            ))}
+          </div>
+        </div>
+
+        <main className={isChat ? "h-0 flex-1 overflow-hidden" : "min-h-0 flex-1 overflow-y-auto"}>
           <div
             key={location.pathname}
-            className={isChat ? "h-full page-enter" : "page-enter"}
+            className={isChat ? "page-enter h-full" : "page-enter"}
           >
             {isChat ? (
               <Chat />

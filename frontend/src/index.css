@@ -71,6 +71,7 @@
   opacity: 0.15;
   border-radius: 12px;
   animation: glass-shift 6s ease infinite;
+  pointer-events: none;
 }
 
 @keyframes glass-shift {
