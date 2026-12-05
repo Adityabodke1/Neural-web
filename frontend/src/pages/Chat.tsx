@@ -573,6 +573,10 @@ export default function Chat() {
           {notice && <div className="mb-2 text-xs" style={{ color: "var(--warn)" }}>{notice}</div>}
           <div
             className="composer-float p-3"
+            style={{
+              backdropFilter: "blur(40px) saturate(140%)",
+              WebkitBackdropFilter: "blur(40px) saturate(140%)",
+            }}
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               e.preventDefault();
