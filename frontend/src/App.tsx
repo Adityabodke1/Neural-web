@@ -41,7 +41,7 @@ const NAV: { section: string; items: { to: string; label: string }[] }[] = [
   },
 ];
 
-const ALL = NAV.flatMap((n) => n.items);
+const VERSION = "v3.0.0";
 
 export default function App() {
   const location = useLocation();
@@ -51,36 +51,134 @@ export default function App() {
   useEffect(() => onWorkspace((p) => setWs(p)), []);
 
   return (
-    <div className="app-bg flex h-full min-h-screen">
-      {/* sidebar */}
-      <aside className="glass-bar flex h-screen w-56 shrink-0 flex-col border-r px-3 py-4"
-        style={{ borderColor: "var(--border-strong)", background: "var(--panel)", position: "relative", zIndex: 20 }}>
-        <div className="flex items-center gap-2.5 px-2">
-          <Logo size={32} />
-          <div>
-            <div className="text-[15px] font-semibold tracking-tight">NEURAL WEB</div>
-            <div className="mt-0.5 text-[10px] uppercase tracking-[0.18em]" style={{ color: "var(--faint)" }}>
-              Aditya Bodke
+    <div
+      className="app-bg"
+      style={{
+        display: "flex",
+        width: "100%",
+        height: "100vh",
+        minHeight: 0,
+        overflow: "hidden",
+        background: "var(--bg)",
+        color: "var(--text)",
+      }}
+    >
+      {/* ---------------- sidebar ---------------- */}
+      <aside
+        style={{
+          width: 264,
+          flexShrink: 0,
+          height: "100%",
+          display: "flex",
+          flexDirection: "column",
+          padding: "16px 12px",
+          background:
+            "linear-gradient(180deg, rgba(255,255,255,0.035), rgba(255,255,255,0) 40%), var(--panel)",
+          borderRight: "1px solid var(--border-strong)",
+          position: "relative",
+          zIndex: 20,
+        }}
+      >
+        {/* brand */}
+        <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "0 8px" }}>
+          <Logo size={34} />
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 15, fontWeight: 700, letterSpacing: "-0.01em" }}>
+              NEURAL WEB
+            </div>
+            <div
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                marginTop: 3,
+                fontSize: 10,
+                letterSpacing: "0.12em",
+                textTransform: "uppercase",
+                color: "var(--faint)",
+              }}
+            >
+              <span
+                className="pulse-dot"
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 999,
+                  background: "var(--ok)",
+                  display: "inline-block",
+                }}
+              />
+              {VERSION} · local
             </div>
           </div>
         </div>
 
-        <nav className="mt-6 flex flex-1 flex-col gap-5">
+        {/* workspace */}
+        <button
+          className="glass-hover"
+          onClick={() => (window.location.href = "/")}
+          title={ws || "no folder selected"}
+          style={{
+            marginTop: 18,
+            width: "100%",
+            textAlign: "left",
+            border: "1px solid var(--border)",
+            background: "var(--panel-2)",
+            borderRadius: 10,
+            padding: "9px 10px",
+            color: "var(--text)",
+            cursor: "pointer",
+          }}
+        >
+          <div style={{ fontSize: 9.5, letterSpacing: "0.14em", textTransform: "uppercase", color: "var(--faint)" }}>
+            Workspace
+          </div>
+          <div
+            className="mono"
+            style={{
+              marginTop: 3,
+              fontSize: 11.5,
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              color: ws ? "var(--text)" : "var(--muted)",
+            }}
+          >
+            {ws ? shortPath(ws, 30) : "choose a folder"}
+          </div>
+        </button>
+
+        {/* nav */}
+        <nav style={{ marginTop: 18, flex: 1, display: "flex", flexDirection: "column", gap: 16, overflowY: "auto" }}>
           {NAV.map((group) => (
             <div key={group.section}>
-              <div className="mb-1 px-2 text-[10px] font-medium uppercase tracking-[0.14em]"
-                style={{ color: "var(--faint)" }}>
+              <div
+                style={{
+                  marginBottom: 4,
+                  padding: "0 10px",
+                  fontSize: 9.5,
+                  fontWeight: 600,
+                  letterSpacing: "0.16em",
+                  textTransform: "uppercase",
+                  color: "var(--faint)",
+                }}
+              >
                 {group.section}
               </div>
-              <div className="flex flex-col">
+              <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
                 {group.items.map((n) => (
-                  <NavLink key={n.to} to={n.to} end={n.to === "/"}
-                    className={({ isActive }) =>
-                      `nav-item relative flex items-center rounded-md px-2 py-1.5 text-[13px] transition-colors ${
-                        isActive ? "" : "hover:bg-[var(--panel-2)]"
-                      }`
-                    }
+                  <NavLink
+                    key={n.to}
+                    to={n.to}
+                    end={n.to === "/"}
+                    className="nav-item"
                     style={({ isActive }) => ({
+                      display: "flex",
+                      alignItems: "center",
+                      padding: "7px 10px",
+                      borderRadius: 8,
+                      fontSize: 13,
+                      textDecoration: "none",
                       background: isActive ? "var(--panel-3)" : "transparent",
                       color: isActive ? "var(--text)" : "var(--muted)",
                       fontWeight: isActive ? 600 : 400,
@@ -94,76 +192,51 @@ export default function App() {
           ))}
         </nav>
 
-        <button
-          className="glass-hover mt-3 rounded-md border px-2.5 py-2 text-left"
-          style={{ borderColor: "var(--border)", background: "var(--panel-2)" }}
-          onClick={() => (window.location.href = "/")}
-          title={ws || "no folder selected"}
+        {/* footer */}
+        <div
+          style={{
+            marginTop: 12,
+            padding: "10px 10px 2px",
+            borderTop: "1px solid var(--border)",
+            fontSize: 10,
+            color: "var(--faint)",
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+          }}
         >
-          <div className="text-[10px] uppercase tracking-[0.14em]" style={{ color: "var(--faint)" }}>
-            Building in
-          </div>
-          <div className="mono mt-0.5 truncate text-[11.5px]" style={{ color: ws ? "var(--text)" : "var(--muted)" }}>
-            {ws ? shortPath(ws, 26) : "choose a folder"}
-          </div>
-        </button>
-
-        <div className="mt-3 px-2 text-[10px]" style={{ color: "var(--faint)" }}>
-          v2.2.0 · local · free-tier friendly
+          <span
+            className="pulse-dot"
+            style={{ width: 6, height: 6, borderRadius: 999, background: "var(--accent)", display: "inline-block" }}
+          />
+          engine ready · free-tier friendly
         </div>
       </aside>
 
-      {/* main */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        {/* mobile bar */}
-        <div className="glass-bar border-b px-4 py-2 md:hidden" style={{ borderColor: "var(--border)" }}>
-          <div className="mb-2 flex items-center justify-between">
-            <span className="flex items-center gap-2 text-sm font-semibold">
-              <Logo size={24} /> NEURAL WEB
-            </span>
-            <span className="text-[10px] uppercase tracking-widest" style={{ color: "var(--faint)" }}>
-              ADITYA BODKE
-            </span>
+      {/* ---------------- main ---------------- */}
+      <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, height: "100%", overflow: "hidden" }}>
+        {isChat ? (
+          <div key={location.pathname} className="page-enter" style={{ height: "100%", minHeight: 0 }}>
+            <Chat />
           </div>
-          <div className="flex gap-1 overflow-x-auto pb-1">
-            {ALL.map((n) => (
-              <NavLink key={n.to} to={n.to} end={n.to === "/"}
-                className="whitespace-nowrap rounded-md px-2 py-1 text-xs"
-                style={({ isActive }) => ({
-                  background: isActive ? "var(--panel-3)" : "var(--panel-2)",
-                  color: isActive ? "var(--text)" : "var(--muted)",
-                })}>
-                {n.label}
-              </NavLink>
-            ))}
-          </div>
-        </div>
-
-        <main className={isChat ? "h-0 flex-1 overflow-hidden" : "min-h-0 flex-1 overflow-y-auto"}>
-          <div
-            key={location.pathname}
-            className={isChat ? "page-enter h-full" : "page-enter"}
-          >
-            {isChat ? (
-              <Chat />
-            ) : (
-              <div className="px-5 py-6 md:px-10 md:py-8">
-                <Routes>
-                  <Route path="/create" element={<Create />} />
-                  <Route path="/agent" element={<Agent />} />
-                  <Route path="/research" element={<Research />} />
-                  <Route path="/results" element={<Results />} />
-                  <Route path="/results/:sessionId" element={<Results />} />
-                  <Route path="/sources" element={<Sources />} />
-                  <Route path="/models" element={<Models />} />
-                  <Route path="/history" element={<History />} />
-                  <Route path="/settings" element={<Settings />} />
-                  <Route path="/dashboard" element={<Dashboard />} />
-                </Routes>
-              </div>
-            )}
-          </div>
-        </main>
+        ) : (
+          <main className="page-enter" style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+            <div style={{ padding: "24px 32px 48px" }}>
+              <Routes>
+                <Route path="/create" element={<Create />} />
+                <Route path="/agent" element={<Agent />} />
+                <Route path="/research" element={<Research />} />
+                <Route path="/results" element={<Results />} />
+                <Route path="/results/:sessionId" element={<Results />} />
+                <Route path="/sources" element={<Sources />} />
+                <Route path="/models" element={<Models />} />
+                <Route path="/history" element={<History />} />
+                <Route path="/settings" element={<Settings />} />
+                <Route path="/dashboard" element={<Dashboard />} />
+              </Routes>
+            </div>
+          </main>
+        )}
       </div>
     </div>
   );

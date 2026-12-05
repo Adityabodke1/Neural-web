@@ -480,9 +480,15 @@ export default function Chat() {
   }, [models]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div
+      className="flex h-full min-h-0 flex-col"
+      style={{ height: "100%", minHeight: 0, display: "flex", flexDirection: "column" }}
+    >
       {/* header */}
-      <div className="glass-bar flex items-center gap-3 border-b px-6 py-3" style={{ borderColor: "var(--border)" }}>
+      <div
+        className="glass-bar flex items-center gap-3 border-b px-6 py-3"
+        style={{ borderColor: "var(--border)", flexShrink: 0 }}
+      >
         <div>
           <div className="text-sm font-semibold">{mode === "agent" ? "Agent" : "Chat"}</div>
           <div className="text-xs" style={{ color: "var(--faint)" }}>
@@ -532,7 +538,10 @@ export default function Chat() {
       </div>
 
       {/* messages */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+      <div
+        className="min-h-0 flex-1 overflow-y-auto px-6 py-5"
+        style={{ flex: 1, minHeight: 0, overflowY: "auto" }}
+      >
         <div className="mx-auto flex max-w-3xl flex-col gap-5">
           {messages.length === 0 && !run && (
             <Empty onPick={() => setPicker(true)} workspace={workspace} />
@@ -548,7 +557,10 @@ export default function Chat() {
       </div>
 
       {/* composer */}
-      <div className="glass-bar border-t px-6 py-4" style={{ borderColor: "var(--border)" }}>
+      <div
+        className="glass-bar border-t px-6 py-4"
+        style={{ borderColor: "var(--border)", flexShrink: 0 }}
+      >
         <div className="mx-auto max-w-3xl">
           {notice && <div className="mb-2 text-xs" style={{ color: "var(--warn)" }}>{notice}</div>}
           <div

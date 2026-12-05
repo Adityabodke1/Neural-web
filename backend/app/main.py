@@ -20,7 +20,7 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-app = FastAPI(title="NEURAL WEB", version="2.2.0",
+app = FastAPI(title="NEURAL WEB", version="3.0.0",
               description="Autonomous AI Web Research, Scraping & Development Engine")
 
 app.add_middleware(
