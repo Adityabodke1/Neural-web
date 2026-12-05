@@ -57,6 +57,12 @@ export default function App() {
         style={{ borderColor: "var(--border)" }}>
         <div className="flex items-center gap-2.5 px-2">
           <Logo size={32} />
+          <div>
+            <div className="text-[15px] font-semibold tracking-tight">NEURAL WEB</div>
+            <div className="mt-0.5 text-[10px] uppercase tracking-[0.18em]" style={{ color: "var(--faint)" }}>
+              Aditya Bodke
+            </div>
+          </div>
         </div>
 
         <nav className="mt-6 flex flex-1 flex-col gap-5">
