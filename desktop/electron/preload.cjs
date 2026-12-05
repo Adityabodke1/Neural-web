@@ -14,4 +14,8 @@ contextBridge.exposeInMainWorld("neural", {
   openDataFolder: () => ipcRenderer.invoke("app:openDataFolder"),
   openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),
   captureScreen: () => ipcRenderer.invoke("media:captureScreen"),
+  winMinimize: () => ipcRenderer.invoke("win:minimize"),
+  winToggleMaximize: () => ipcRenderer.invoke("win:toggleMaximize"),
+  winClose: () => ipcRenderer.invoke("win:close"),
+  winIsMaximized: () => ipcRenderer.invoke("win:isMaximized"),
 });

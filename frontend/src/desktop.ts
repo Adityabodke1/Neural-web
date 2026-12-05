@@ -19,6 +19,10 @@ export interface NeuralDesktopApi {
   openDataFolder: () => Promise<string>;
   openExternal: (url: string) => Promise<boolean>;
   captureScreen: () => Promise<string>;
+  winMinimize: () => Promise<void>;
+  winToggleMaximize: () => Promise<boolean>;
+  winClose: () => Promise<void>;
+  winIsMaximized: () => Promise<boolean>;
 }
 
 declare global {

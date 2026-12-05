@@ -11,6 +11,7 @@ import History from "./pages/History";
 import Agent from "./pages/Agent";
 import Settings from "./pages/Settings";
 import { getWorkspace, onWorkspace, shortPath } from "./workspace";
+import { desktop, isDesktop } from "./desktop";
 
 const NAV: { section: string; items: { to: string; label: string }[] }[] = [
   {
@@ -40,7 +41,39 @@ const NAV: { section: string; items: { to: string; label: string }[] }[] = [
   },
 ];
 
-const VERSION = "v3.0.1";
+const VERSION = "v3.0.2";
+
+function TitleBar() {
+  if (!isDesktop) return null;
+  return (
+    <div className="titlebar">
+      <div className="titlebar-grip" />
+      <div className="titlebar-controls">
+        <button
+          className="titlebar-btn"
+          title="Minimize"
+          onClick={() => void desktop?.winMinimize()}
+        >
+          <span aria-hidden>–</span>
+        </button>
+        <button
+          className="titlebar-btn"
+          title="Maximize"
+          onClick={() => void desktop?.winToggleMaximize()}
+        >
+          <span aria-hidden>□</span>
+        </button>
+        <button
+          className="titlebar-btn titlebar-close"
+          title="Close"
+          onClick={() => void desktop?.winClose()}
+        >
+          <span aria-hidden>×</span>
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export default function App() {
   const location = useLocation();
@@ -54,6 +87,7 @@ export default function App() {
       className="app-bg"
       style={{
         display: "flex",
+        flexDirection: "column",
         width: "100%",
         height: "100vh",
         minHeight: 0,
@@ -62,6 +96,8 @@ export default function App() {
         color: "var(--text)",
       }}
     >
+      <TitleBar />
+      <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
       {/* ---------------- sidebar ---------------- */}
       <aside
         style={{
@@ -202,6 +238,7 @@ export default function App() {
             </div>
           </main>
         )}
+      </div>
       </div>
     </div>
   );

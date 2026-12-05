@@ -282,7 +282,9 @@ function createMainWindow() {
     title: APP_NAME,
     backgroundColor: "#05070d",
     icon: iconPath(),
-    autoHideMenuBar: false,
+    frame: false,
+    titleBarStyle: "hidden",
+    autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
@@ -438,6 +440,16 @@ function registerIpc() {
 
   ipcMain.handle("app:openDataFolder", () => shell.openPath(DATA_DIR));
 
+  ipcMain.handle("win:minimize", () => mainWindow?.minimize());
+  ipcMain.handle("win:toggleMaximize", () => {
+    if (!mainWindow) return false;
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+    return mainWindow.isMaximized();
+  });
+  ipcMain.handle("win:close", () => mainWindow?.close());
+  ipcMain.handle("win:isMaximized", () => mainWindow?.isMaximized() ?? false);
+
   ipcMain.handle("media:captureScreen", async () => {
     try {
       const sources = await desktopCapturer.getSources({
@@ -489,7 +501,7 @@ async function boot() {
 
   createSplash();
   registerIpc();
-  buildMenu();
+  Menu.setApplicationMenu(null);
 
   const port = await freePort();
   backendUrl = `http://127.0.0.1:${port}`;

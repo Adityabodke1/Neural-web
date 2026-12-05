@@ -31,6 +31,36 @@
     var(--bg);
 }
 
+/* ---------------------------------------------------- frameless titlebar */
+.titlebar {
+  height: 34px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.titlebar-grip { flex: 1; height: 100%; }
+.titlebar-controls { display: flex; height: 100%; -webkit-app-region: no-drag; }
+.titlebar-btn {
+  width: 46px;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.titlebar-btn:hover { background: var(--panel-2); color: var(--text); }
+.titlebar-close:hover { background: var(--err); color: #0b0d12; }
+
 /* ---------------------------------------------------------------- liquid glass */
 .liquid-glass {
   background:
