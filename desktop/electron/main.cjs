@@ -11,7 +11,7 @@
  *  - clean shutdown of the sidecar when the app quits or crashes
  */
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell, desktopCapturer } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell, desktopCapturer, session } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -465,6 +465,16 @@ async function boot() {
   ensureDataDir();
   log(`\n=== ${APP_NAME} ${APP_VERSION} (${process.platform}/${process.arch}) ===`);
   log(`data dir: ${DATA_DIR}`);
+
+  // Always load the freshly installed UI: drop Chromium's HTTP cache so a new
+  // release can never be masked by a cached index.html / JS bundle.
+  try {
+    await session.defaultSession.clearCache();
+    await session.defaultSession.clearStorageData({ storages: ["serviceworkers", "cachestorage"] });
+    log("frontend cache cleared");
+  } catch (err) {
+    log(`cache clear failed: ${err.message}`);
+  }
 
   const dist = frontendDist();
   if (!fs.existsSync(path.join(dist, "index.html"))) {

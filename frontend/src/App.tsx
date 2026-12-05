@@ -53,7 +53,7 @@ export default function App() {
   return (
     <div className="app-bg flex h-full min-h-screen">
       {/* sidebar */}
-      <aside className="glass-bar hidden h-screen w-56 shrink-0 flex-col border-r px-3 py-4 md:flex"
+      <aside className="glass-bar flex h-screen w-56 shrink-0 flex-col border-r px-3 py-4"
         style={{ borderColor: "var(--border)" }}>
         <div className="flex items-center gap-2.5 px-2">
           <Logo size={32} />
