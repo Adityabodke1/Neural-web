@@ -540,7 +540,7 @@ export default function Chat() {
       {/* messages */}
       <div
         className="min-h-0 flex-1 overflow-y-auto px-6 py-5"
-        style={{ flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", paddingBottom: 190 }}
+        style={{ flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" }}
       >
         <div className="mx-auto flex max-w-3xl flex-col gap-5">
           {messages.length === 0 && !run && (
@@ -556,20 +556,17 @@ export default function Chat() {
         </div>
       </div>
 
-      {/* composer — floating liquid glass */}
+      {/* composer — glass panel sitting below the output, never over it */}
       <div
         style={{
-          position: "absolute",
-          left: 0,
-          right: 0,
-          bottom: 0,
+          position: "relative",
+          flexShrink: 0,
           padding: "10px 24px 18px",
           zIndex: 20,
           background: "transparent",
-          pointerEvents: "none",
         }}
       >
-        <div className="mx-auto max-w-3xl" style={{ pointerEvents: "auto" }}>
+        <div className="mx-auto max-w-3xl">
           {notice && <div className="mb-2 text-xs" style={{ color: "var(--warn)" }}>{notice}</div>}
           <div
             className="composer-float p-3"
