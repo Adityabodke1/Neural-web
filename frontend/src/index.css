@@ -55,29 +55,61 @@ body {
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  background: var(--panel);
+  padding-right: 10px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0) 70%),
+    var(--panel);
   border-bottom: 1px solid var(--border);
   -webkit-app-region: drag;
   user-select: none;
 }
 .titlebar-grip { flex: 1; height: 100%; }
-.titlebar-controls { display: flex; height: 100%; -webkit-app-region: no-drag; }
+.titlebar-controls {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 2px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  -webkit-app-region: no-drag;
+}
 .titlebar-btn {
-  width: 46px;
+  position: relative;
+  width: 30px;
   height: 100%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border: 0;
+  border-radius: 7px;
   background: transparent;
   color: var(--muted);
-  font-size: 14px;
   line-height: 1;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition:
+    background 0.16s ease,
+    color 0.16s ease,
+    transform 0.16s ease,
+    box-shadow 0.18s ease;
 }
-.titlebar-btn:hover { background: var(--panel-2); color: var(--text); }
-.titlebar-close:hover { background: var(--err); color: #0b0d12; }
+.titlebar-btn svg { display: block; }
+.titlebar-btn:hover {
+  background: var(--panel-3);
+  color: var(--text);
+  transform: translateY(-0.5px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 6px 14px -8px rgba(0, 0, 0, 0.9);
+}
+.titlebar-btn:active { transform: translateY(0) scale(0.94); }
+.titlebar-close:hover {
+  background: rgba(224, 108, 117, 0.92);
+  color: #0b0d12;
+  box-shadow: 0 8px 20px -8px rgba(224, 108, 117, 0.85);
+}
 
 /* ------------------------------------------------ floating liquid composer */
 .composer-float {
@@ -255,9 +287,19 @@ body {
 /* ---------------------------------------------------------------- nav */
 .nav-item {
   position: relative;
-  transition: background 0.15s ease, color 0.15s ease, transform 0.15s ease;
+  color: var(--muted);
+  transition: background 0.18s ease, color 0.18s ease, transform 0.18s ease;
 }
-.nav-item:hover { transform: translateX(2px); }
+.nav-item:hover {
+  transform: translateX(2px);
+  background: var(--panel-2);
+  color: var(--text);
+}
+.nav-item[aria-current="page"] {
+  background: var(--panel-3);
+  color: var(--text);
+  font-weight: 600;
+}
 .nav-item[aria-current="page"]::before {
   content: "";
   position: absolute; left: -2px; top: 6px; bottom: 6px; width: 2px;
@@ -315,6 +357,180 @@ body {
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
   }
+}
+
+/* -------------------------------------------- mouse-reactive glass surfaces */
+/* A soft accent glow follows the pointer across every interactive surface.
+   `--mx` / `--my` are updated by a single delegated pointer listener in App. */
+.btn,
+.panel,
+.glass,
+.card-lift,
+.nav-item,
+.glass-lift,
+.workspace-chip,
+.msg-user,
+.msg-agent,
+.msg-error {
+  position: relative;
+  isolation: isolate;
+}
+
+.btn::after,
+.panel::after,
+.glass::after,
+.card-lift::after,
+.nav-item::after,
+.glass-lift::after,
+.workspace-chip::after,
+.msg-user::after,
+.msg-agent::after,
+.msg-error::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    190px circle at var(--mx, -999px) var(--my, -999px),
+    rgba(139, 157, 255, 0.22),
+    rgba(139, 157, 255, 0.05) 42%,
+    transparent 72%
+  );
+  opacity: 0;
+  transition: opacity 0.25s ease;
+  pointer-events: none;
+  z-index: -1;
+}
+.btn:hover::after,
+.panel:hover::after,
+.glass:hover::after,
+.card-lift:hover::after,
+.nav-item:hover::after,
+.glass-lift:hover::after,
+.workspace-chip:hover::after,
+.msg-user:hover::after,
+.msg-agent:hover::after,
+.msg-error:hover::after {
+  opacity: 1;
+}
+
+/* primary buttons get a brighter white sheen instead of the accent tint */
+.btn-primary::after {
+  background: radial-gradient(
+    180px circle at var(--mx, -999px) var(--my, -999px),
+    rgba(255, 255, 255, 0.5),
+    rgba(255, 255, 255, 0.12) 40%,
+    transparent 70%
+  );
+}
+
+/* lift on hover — used on cards, chips and message bubbles */
+.glass-lift {
+  transition:
+    transform 0.24s cubic-bezier(0.2, 0.7, 0.2, 1),
+    border-color 0.24s ease,
+    box-shadow 0.24s ease,
+    background 0.24s ease;
+}
+.glass-lift:hover {
+  transform: translateY(-2px);
+  border-color: rgba(139, 157, 255, 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 18px 42px -28px rgba(0, 0, 0, 0.95),
+    0 0 0 1px rgba(139, 157, 255, 0.08);
+}
+
+/* sidebar ambient glow follows the pointer through the empty gaps */
+.app-sidebar {
+  position: relative;
+  isolation: isolate;
+}
+.app-sidebar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    260px circle at var(--mx, -999px) var(--my, -999px),
+    rgba(139, 157, 255, 0.1),
+    transparent 70%
+  );
+  opacity: 0;
+  transition: opacity 0.35s ease;
+  pointer-events: none;
+  z-index: -1;
+}
+.app-sidebar:hover::after { opacity: 1; }
+
+/* workspace chip — glass surface in the sidebar */
+.workspace-chip {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0) 60%),
+    rgba(25, 28, 33, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  backdrop-filter: blur(10px) saturate(140%);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.workspace-chip:hover { border-color: rgba(139, 157, 255, 0.32); }
+
+/* message bubbles — liquid glass */
+.msg-user {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0) 60%),
+    rgba(31, 35, 42, 0.72);
+  border: 1px solid rgba(139, 157, 255, 0.18);
+  backdrop-filter: blur(10px) saturate(140%);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 12px 30px -24px rgba(0, 0, 0, 0.9);
+  transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+}
+.msg-user:hover {
+  transform: translateY(-1px);
+  border-color: rgba(139, 157, 255, 0.4);
+}
+
+.msg-agent {
+  background: rgba(20, 22, 26, 0.42);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 12px 16px;
+  backdrop-filter: blur(10px) saturate(130%);
+  -webkit-backdrop-filter: blur(10px) saturate(130%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.04),
+    0 16px 36px -30px rgba(0, 0, 0, 0.9);
+  transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+}
+.msg-agent:hover {
+  transform: translateY(-1px);
+  border-color: rgba(139, 157, 255, 0.28);
+}
+
+.msg-error {
+  background: rgba(224, 108, 117, 0.06);
+  border: 1px solid rgba(224, 108, 117, 0.4);
+  border-radius: 12px;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: transform 0.22s ease, border-color 0.22s ease;
+}
+.msg-error:hover {
+  transform: translateY(-1px);
+  border-color: rgba(224, 108, 117, 0.6);
+}
+
+/* inputs get a subtle pointer glow too (replaced elements can't use ::after) */
+.input {
+  background-image: radial-gradient(
+    170px circle at var(--mx, -999px) var(--my, -999px),
+    rgba(139, 157, 255, 0.12),
+    transparent 72%
+  );
+  background-repeat: no-repeat;
 }
 
 /* ---------------------------------------------------------------- scroll */

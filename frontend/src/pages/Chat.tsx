@@ -544,7 +544,7 @@ export default function Chat() {
       >
         <div className="mx-auto flex max-w-3xl flex-col gap-5">
           {messages.length === 0 && !run && (
-            <Empty onPick={() => setPicker(true)} workspace={workspace} />
+            <Empty onPick={() => setPicker(true)} onSuggest={(t) => setInput(t)} workspace={workspace} />
           )}
           {messages.map((m) => (
             <div key={m.id} className="msg-in">
@@ -673,7 +673,7 @@ export default function Chat() {
                 }
               }}
               rows={2}
-              placeholder={mode === "agent" ? "Describe what to build — she plans, writes, tests and fixes it…" : "Message NEURAL WEB… type !command to run it in the workspace, attach files, paste a screenshot, or drop files here"}
+              placeholder={mode === "agent" ? "Describe what to build…" : "Type a message…"}
               className="w-full resize-none bg-transparent text-sm outline-none"
               style={{ color: "var(--text)" }}
             />
@@ -776,8 +776,7 @@ function Message({ msg }: { msg: Msg }) {
   if (msg.role === "user") {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[85%] rounded-lg px-4 py-2.5 text-sm"
-          style={{ background: "var(--panel-3)" }}>
+        <div className="msg-user max-w-[85%] rounded-2xl px-4 py-2.5 text-sm">
           {msg.attachments && msg.attachments.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-2">
               {msg.attachments.map((a, i) =>
@@ -801,14 +800,14 @@ function Message({ msg }: { msg: Msg }) {
   }
   if (msg.role === "error") {
     return (
-      <div className="rounded-lg border px-4 py-2.5 text-sm"
-        style={{ borderColor: "rgba(224,108,117,0.4)", color: "var(--err)", background: "rgba(224,108,117,0.06)" }}>
+      <div className="msg-error rounded-lg px-4 py-2.5 text-sm"
+        style={{ color: "var(--err)" }}>
         {msg.text}
       </div>
     );
   }
   return (
-    <div>
+    <div className="msg-agent">
       <RichText text={msg.text} />
       {msg.model && (
         <div className="mt-1.5 text-[11px]" style={{ color: "var(--faint)" }}>
@@ -929,13 +928,48 @@ function AgentRun({ run }: { run: Run }) {
   );
 }
 
-function Empty({ onPick, workspace }: { onPick: () => void; workspace: string }) {
+function Empty({
+  onPick,
+  onSuggest,
+  workspace,
+}: {
+  onPick: () => void;
+  onSuggest: (text: string) => void;
+  workspace: string;
+}) {
+  const ideas = [
+    {
+      label: "Build a landing page",
+      text: "Build a clean, responsive landing page for my product.",
+    },
+    {
+      label: "Research a topic",
+      text: "Research the latest advances in local LLMs and summarize the key findings.",
+    },
+    {
+      label: "Explain this repo",
+      text: "Explain the structure of the current workspace and how the main pieces fit together.",
+    },
+  ];
   return (
     <div className="page-enter mt-16 text-center">
       <div className="text-lg font-semibold">What are we building?</div>
       <div className="mx-auto mt-1 max-w-md text-sm" style={{ color: "var(--muted)" }}>
         Ask anything, or switch to <b>Agent</b> and describe a project — she plans,
         writes the files, runs the tests and fixes failures.
+      </div>
+      <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+        {ideas.map((idea) => (
+          <button
+            key={idea.label}
+            className="panel card-lift px-3 py-2 text-xs"
+            onClick={() => onSuggest(idea.text)}
+            title={idea.text}
+            style={{ color: "var(--text)" }}
+          >
+            {idea.label}
+          </button>
+        ))}
       </div>
       <div className="mt-5 flex flex-wrap items-center justify-center gap-2 text-xs" style={{ color: "var(--faint)" }}>
         <span>Building in</span>

@@ -41,7 +41,7 @@ const NAV: { section: string; items: { to: string; label: string }[] }[] = [
   },
 ];
 
-const VERSION = "v3.0.3";
+const VERSION = "v3.0.4";
 
 function TitleBar() {
   if (!isDesktop) return null;
@@ -54,21 +54,28 @@ function TitleBar() {
           title="Minimize"
           onClick={() => void desktop?.winMinimize()}
         >
-          <span aria-hidden>–</span>
+          <svg viewBox="0 0 14 14" width="13" height="13" aria-hidden>
+            <line x1="3" y1="7" x2="11" y2="7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          </svg>
         </button>
         <button
           className="titlebar-btn"
           title="Maximize"
           onClick={() => void desktop?.winToggleMaximize()}
         >
-          <span aria-hidden>□</span>
+          <svg viewBox="0 0 14 14" width="12" height="12" aria-hidden>
+            <rect x="3.2" y="3.2" width="7.6" height="7.6" rx="1.4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          </svg>
         </button>
         <button
           className="titlebar-btn titlebar-close"
           title="Close"
           onClick={() => void desktop?.winClose()}
         >
-          <span aria-hidden>×</span>
+          <svg viewBox="0 0 14 14" width="13" height="13" aria-hidden>
+            <line x1="3.5" y1="3.5" x2="10.5" y2="10.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            <line x1="10.5" y1="3.5" x2="3.5" y2="10.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          </svg>
         </button>
       </div>
     </div>
@@ -81,6 +88,36 @@ export default function App() {
   const [ws, setWs] = useState(getWorkspace());
 
   useEffect(() => onWorkspace((p) => setWs(p)), []);
+
+  // One delegated listener drives the mouse-reactive glow on every glass surface.
+  useEffect(() => {
+    const SELECTOR =
+      ".btn,.panel,.glass,.card-lift,.nav-item,.glass-lift,.workspace-chip,.msg-user,.msg-agent,.msg-error,.app-sidebar,.input";
+    let raf = 0;
+    let pending: { el: HTMLElement; x: number; y: number } | null = null;
+
+    const flush = () => {
+      raf = 0;
+      if (!pending) return;
+      const { el, x, y } = pending;
+      const r = el.getBoundingClientRect();
+      el.style.setProperty("--mx", `${x - r.left}px`);
+      el.style.setProperty("--my", `${y - r.top}px`);
+    };
+
+    const onMove = (e: PointerEvent) => {
+      const el = (e.target as Element | null)?.closest?.(SELECTOR) as HTMLElement | null;
+      if (!el) return;
+      pending = { el, x: e.clientX, y: e.clientY };
+      if (!raf) raf = requestAnimationFrame(flush);
+    };
+
+    window.addEventListener("pointermove", onMove, { passive: true });
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, []);
 
   return (
     <div
@@ -100,6 +137,7 @@ export default function App() {
       <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
       {/* ---------------- sidebar ---------------- */}
       <aside
+        className="app-sidebar"
         style={{
           width: 264,
           flexShrink: 0,
@@ -116,16 +154,13 @@ export default function App() {
       >
         {/* workspace */}
         <button
-          className="glass-hover"
+          className="workspace-chip glass-lift"
           onClick={() => (window.location.href = "/")}
           title={ws || "no folder selected"}
           style={{
             marginTop: 4,
             width: "100%",
             textAlign: "left",
-            border: "1px solid var(--border)",
-            background: "var(--panel-2)",
-            borderRadius: 10,
             padding: "9px 10px",
             color: "var(--text)",
             cursor: "pointer",
@@ -173,17 +208,14 @@ export default function App() {
                     to={n.to}
                     end={n.to === "/"}
                     className="nav-item"
-                    style={({ isActive }) => ({
+                    style={{
                       display: "flex",
                       alignItems: "center",
                       padding: "7px 10px",
                       borderRadius: 8,
                       fontSize: 13,
                       textDecoration: "none",
-                      background: isActive ? "var(--panel-3)" : "transparent",
-                      color: isActive ? "var(--text)" : "var(--muted)",
-                      fontWeight: isActive ? 600 : 400,
-                    })}
+                    }}
                   >
                     {n.label}
                   </NavLink>
