@@ -41,7 +41,7 @@ const NAV: { section: string; items: { to: string; label: string }[] }[] = [
   },
 ];
 
-const VERSION = "v3.0.5";
+const VERSION = "v3.0.6";
 
 function TitleBar() {
   if (!isDesktop) return null;
@@ -117,6 +117,15 @@ export default function App() {
       window.removeEventListener("pointermove", onMove);
       if (raf) cancelAnimationFrame(raf);
     };
+  }, []);
+
+  // Pause decorative animations when the window is hidden/minimized.
+  useEffect(() => {
+    const sync = () =>
+      document.documentElement.classList.toggle("app-paused", document.hidden);
+    document.addEventListener("visibilitychange", sync);
+    sync();
+    return () => document.removeEventListener("visibilitychange", sync);
   }, []);
 
   return (

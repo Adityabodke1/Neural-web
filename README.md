@@ -1,7 +1,7 @@
 # NEURAL WEB
 
 **Autonomous AI web research, scraping, extraction & coding-agent platform.**
-Created by **ADITYA BODKE** · v3.0.5 · installable desktop app for Ubuntu/Linux, macOS and Windows
+Created by **ADITYA BODKE** · v3.0.6 · installable desktop app for Ubuntu/Linux, macOS and Windows
 
 NEURAL WEB plans research, searches the web, scrapes pages, extracts structured
 data **with per-field provenance**, verifies claims against multiple sources,

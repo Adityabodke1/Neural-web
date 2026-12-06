@@ -181,6 +181,7 @@ function startBackend(port) {
       NEURAL_WEB_DESKTOP: "1",
       PYTHONUNBUFFERED: "1",
       PYTHONIOENCODING: "utf-8",
+      MALLOC_ARENA_MAX: "2",
     },
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
@@ -291,7 +292,10 @@ function createMainWindow() {
       nodeIntegration: false,
       sandbox: true,
       webSecurity: true,
-      spellcheck: true,
+      spellcheck: false,
+      backgroundThrottling: true,
+      enableWebSQL: false,
+      webgl: false,
     },
   });
 
