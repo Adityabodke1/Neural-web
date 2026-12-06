@@ -6,6 +6,7 @@ import json
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from ..agent import team_builder
 from ..computer import browser_agent, coding_agent, permissions, tools, workspace
 from ..computer.terminal import terminal_engine
 from ..computer.tools import ToolContext
@@ -235,6 +236,51 @@ async def start_task(req: TaskRequest):
     try:
         return await coding_agent.start_coding_task(
             req.prompt, req.workspace, req.max_steps, req.model)
+    except permissions.PermissionDenied as e:
+        raise HTTPException(403, str(e))
+
+
+class TeamConfigRequest(BaseModel):
+    models: dict[str, str] = Field(default_factory=dict)
+
+
+class TeamStartRequest(BaseModel):
+    prompt: str = Field(min_length=3, max_length=8000)
+    workspace: str = Field(min_length=1)
+    max_steps: int = Field(default=60, ge=1, le=120)
+    models: dict[str, str] = Field(default_factory=dict)
+
+
+@router.get("/team")
+async def team_config():
+    """Roles, configured models and the saved role → model assignments."""
+    return team_builder.team_models_payload()
+
+
+@router.post("/team")
+async def update_team_config(req: TeamConfigRequest):
+    try:
+        selected = team_builder.save_team_config(req.models)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    payload = team_builder.team_models_payload()
+    payload["selected"] = selected
+    return payload
+
+
+@router.post("/team/start")
+async def start_team(req: TeamStartRequest):
+    """Run a project through the multi-model team (PM → coding → marketing → hosting)."""
+    try:
+        models = (team_builder.save_team_config(req.models) if req.models
+                  else team_builder.get_team_config())
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    try:
+        permissions.check_access(req.workspace, need_write=True,
+                                 session_id="team-start")
+        return await team_builder.start_team_build(
+            req.prompt, req.workspace, models=models, max_steps=req.max_steps)
     except permissions.PermissionDenied as e:
         raise HTTPException(403, str(e))
 

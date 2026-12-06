@@ -1,7 +1,7 @@
 # NEURAL WEB
 
 **Autonomous AI web research, scraping, extraction & coding-agent platform.**
-Created by **ADITYA BODKE** · v3.0.6 · installable desktop app for Ubuntu/Linux, macOS and Windows
+Created by **ADITYA BODKE** · v3.1.0 · installable desktop app for Ubuntu/Linux, macOS and Windows
 
 NEURAL WEB plans research, searches the web, scrapes pages, extracts structured
 data **with per-field provenance**, verifies claims against multiple sources,
@@ -28,10 +28,11 @@ Installation link for app : https://github.com/Adityabodke1/Neural-web/releases
 | **Quotas** | Per-model token usage, bars, provider-reported quotas where available (OpenRouter credits), manual limits clearly labeled. Never invents limits ("Quota unavailable" instead). |
 | **Benchmarks** | Reproducible real-model tests scored /10 by mechanical validators. Untested capabilities are reported as *untested* — no fake ratings. |
 | **Coding agent** | Inspect → plan → git checkpoint → build with real file/terminal/browser tools → verify → factual summary. 3 permission levels + approval queue. |
+| **Project team** | Several models build one project together: choose a **Project Manager**, **Coding**, **Marketing** and **Hosting/DevOps** model. The lead plans and reviews, coding builds and verifies, marketing writes launch assets, hosting adds deploy config and verifies the build. |
 | **Zero trust** | Folder allow-list, OS sandbox (bubblewrap), command policy, SSRF guard, secret redaction, audit log, emergency stop. |
 | **Exports** | JSON / CSV / Excel with source-URL, evidence and verification columns. |
 | **Memory** | SQLite + semantic search (sentence-transformers if installed, hashing embedder otherwise; FAISS if installed, NumPy otherwise). |
-| **Dashboard** | React + Vite + TypeScript + Tailwind dark glassmorphism UI (8 pages) with SSE live progress. |
+| **Dashboard** | React + Vite + TypeScript + Tailwind dark glassmorphism UI (9 pages) with SSE live progress. |
 | **Desktop app** | Real installable app for Ubuntu/Linux, macOS and Windows (Electron window + bundled Python engine, native folder picker, no terminal needed). |
 
 ---
@@ -98,6 +99,29 @@ scripts/dev-desktop.sh
 If a key was saved but no models were imported yet, the app syncs automatically
 the next time the Models page opens. A live test that fails for lack of credits
 still keeps the imported models, so the picker keeps working.
+
+### Build with a project team (multiple models)
+
+Open **Project team** in the sidebar, authorize a workspace, then pick a model
+for each role — **Project Manager**, **Coding**, **Marketing** and
+**Hosting/DevOps**. Leave a role on **Auto** to use the default model. Choices
+are saved, so they survive restarts.
+
+Describe the project and press **Build with team**. The run is sequential and
+real:
+
+1. **Project Manager** returns a concrete plan, milestones and briefs.
+2. **Coding** runs the normal sandboxed coding agent, writes files and verifies
+   the build with real commands.
+3. **Marketing** writes launch assets (`MARKETING.md`, README pitch, landing
+   copy) without touching the coding model's source files.
+4. **Hosting/DevOps** adds deployment config (Dockerfile, Netlify/Vercel/GitHub
+   Actions, …) and can run one safe build command.
+5. **Project Manager** reviews the output and writes `TEAM_REPORT.md`.
+
+Every stage streams live (stage chips, plan, tool calls, commands and
+artifacts). If a stage fails, the run is reported honestly instead of being
+marked complete.
 
 ### Where the app stores data
 

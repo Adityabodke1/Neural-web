@@ -1,0 +1,721 @@
+"""Multi-model project team.
+
+A project is built by several models working in sequence, each with its own
+role — exactly like a small software team:
+
+    Project Manager  → plans the build, assigns work, reviews the result
+    Coding           → writes the code, installs dependencies, verifies it
+    Marketing        → writes launch copy, README material and landing content
+    Hosting/DevOps   → adds deployment config and verifies the production build
+
+The user picks which configured model plays each role. Selection is stored in
+``app_settings`` so it survives restarts. Every stage runs for real inside the
+authorized workspace (permission-checked, sandboxed, audited); the lead model
+only produces the plan/review, and the coding model uses the normal coding
+agent, so nothing is simulated.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+from pathlib import Path
+from typing import Optional
+
+from ..ai.provider import ai_provider
+from ..computer import filesystem, permissions, workspace
+from ..computer.coding_agent import CodingAgent
+from ..computer.permissions import PermissionDenied
+from ..computer.terminal import terminal_engine
+from ..database import repository as repo
+from ..database.database import db
+from ..providers import manager as pm
+from .task_manager import registry as task_registry
+
+log = logging.getLogger("neuralweb.team")
+
+SETTINGS_KEY = "project_team.models"
+
+ROLES: list[dict] = [
+    {"id": "lead", "label": "Project Manager",
+     "description": "Plans the build, assigns work and reviews the result"},
+    {"id": "coding", "label": "Coding",
+     "description": "Writes the code, installs dependencies and verifies it"},
+    {"id": "marketing", "label": "Marketing",
+     "description": "Creates launch copy, README material and landing content"},
+    {"id": "hosting", "label": "Hosting / DevOps",
+     "description": "Adds deployment config and verifies the production build"},
+]
+ROLE_BY_ID = {r["id"]: r for r in ROLES}
+ROLE_IDS = set(ROLE_BY_ID)
+
+MAX_SUPPORT_BYTES = 400_000
+MAX_SUPPORT_FILES = 24
+
+# Supporting roles may only create/modify launch + deployment assets. They
+# must never overwrite the coding model's source files.
+_SUPPORT_PATH = re.compile(
+    r"^(README\.md|MARKETING\.md|DEPLOYMENT\.md|TEAM_REPORT\.md|"
+    r"(landing|marketing|launch|deploy|docs)/|\.github/workflows/|"
+    r"Dockerfile|\.dockerignore|docker-compose\.ya?ml|netlify\.toml|"
+    r"vercel\.json|render\.yaml|fly\.toml|Procfile|static\.json|"
+    r"nixpacks\.toml)")
+
+# No shell chaining/substitution: hosting may run ONE plain build command.
+_SHELL_META = re.compile(r"[;&|><`$\n]")
+_SAFE_BUILD = re.compile(
+    r"^(npm (run )?(build|test)|npm ci|npm install|"
+    r"yarn( install)?( (build|test))?|pnpm( install)?( (build|test))?|"
+    r"npx (vite build|next build)|"
+    r"python3? -m (build|pytest|py_compile)( [\w./=-]+)*|"
+    r"pytest( [\w./=-]+)*|"
+    r"cargo (build|test)|go (build|test)( [\w./=-]+)*|"
+    r"make( [\w.-]+)?|mvn (package|test)( [\w./=-]+)*|"
+    r"gradle (build|test)( [\w./=-]+)*|"
+    r"pip3? install (\.|-r requirements\.txt))$")
+
+
+# --------------------------------------------------------------- team config
+
+def get_team_config() -> dict:
+    """Return {role: model_ref} — unknown roles/valuess are ignored."""
+    raw = repo.get_setting(SETTINGS_KEY, "{}")
+    try:
+        saved = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        saved = {}
+    if not isinstance(saved, dict):
+        saved = {}
+    out: dict[str, str] = {}
+    for role in ROLE_IDS:
+        value = saved.get(role, "")
+        if not isinstance(value, str):
+            value = ""
+        if value and value != "auto":
+            try:
+                if not pm.get_model(value):
+                    value = ""      # model was removed → fall back to auto
+            except Exception:
+                value = ""
+        out[role] = value
+    return out
+
+
+def save_team_config(models: dict) -> dict:
+    """Validate and persist role → model assignments.
+
+    Empty string means "auto" (the global default model). Unknown roles and
+    unknown/disabled models are rejected instead of being silently dropped.
+    """
+    if not isinstance(models, dict):
+        raise ValueError("models must be an object of role → model ref")
+    cleaned: dict[str, str] = {}
+    for role, ref in models.items():
+        if role not in ROLE_IDS:
+            raise ValueError(f"unknown team role: {role}")
+        ref = (ref or "").strip() if isinstance(ref, str) else ""
+        if ref and ref != "auto":
+            model = pm.get_model(ref)
+            if not model or not model.get("enabled"):
+                raise ValueError(f"model {ref} is not configured/enabled")
+            ref = model["id"]
+        else:
+            ref = ""
+        cleaned[role] = ref
+    current = get_team_config()
+    current.update(cleaned)
+    repo.set_setting(SETTINGS_KEY, json.dumps(current))
+    return current
+
+
+def _default_model_ref() -> str:
+    try:
+        m = pm.resolve_model("auto")
+        return m["id"] if m else ""
+    except Exception:
+        return ""
+
+
+def team_models_payload() -> dict:
+    models = []
+    try:
+        for m in pm.list_models():
+            if not m.get("enabled", True):
+                continue
+            models.append({
+                "ref": m.get("id") or f"{m['provider_id']}/{m['model_id']}",
+                "provider": m.get("provider_id", ""),
+                "model": m.get("model_id", ""),
+                "label": m.get("label") or m.get("model_id", ""),
+                "default": bool(m.get("is_default")),
+            })
+    except Exception:
+        models = []
+    return {"roles": ROLES, "models": models,
+            "selected": get_team_config(),
+            "default_model": _default_model_ref()}
+
+
+# --------------------------------------------------------------- model prompts
+
+_PLAN_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "project_name": {"type": "string"},
+        "summary": {"type": "string"},
+        "stack": {"type": "array", "items": {"type": "string"}},
+        "milestones": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"title": {"type": "string"},
+                           "detail": {"type": "string"}},
+            "required": ["title"]}},
+        "coding_brief": {"type": "string"},
+        "marketing_brief": {"type": "string"},
+        "hosting_brief": {"type": "string"},
+    },
+    "required": ["summary", "coding_brief"],
+}
+
+_FILES_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string"},
+        "files": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"path": {"type": "string"},
+                           "content": {"type": "string"}},
+            "required": ["path", "content"]}},
+    },
+    "required": ["files"],
+}
+
+_HOSTING_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string"},
+        "build_command": {"type": "string"},
+        "files": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"path": {"type": "string"},
+                           "content": {"type": "string"}},
+            "required": ["path", "content"]}},
+    },
+    "required": ["files"],
+}
+
+_REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": ["shipped", "needs_work", "blocked"]},
+        "report": {"type": "string"},
+    },
+    "required": ["report"],
+}
+
+_LEAD_SYSTEM = """You are the LEAD PROJECT MANAGER of a multi-model software team.
+You plan the project; separate coding, marketing and hosting models execute it.
+
+Return ONLY the JSON object requested. The plan must be concrete and realistic:
+- project_name: short name
+- summary: 2-4 sentences describing what will be built and for whom
+- stack: the technologies the coding model should use
+- milestones: 3-8 short steps (title + detail)
+- coding_brief: precise instructions for the coding model (features, files,
+  behaviour, acceptance checks it must verify)
+- marketing_brief: what the marketing model should write (positioning,
+  tagline, README pitch, launch/social copy, landing-page sections)
+- hosting_brief: what the hosting model should produce (deployment target,
+  config files, build command)
+
+Do not promise anything the workspace cannot contain. Prefer a small, fully
+working implementation over a large unfinished one."""
+
+_MARKETING_SYSTEM = """You are the MARKETING model of a multi-model software team.
+The coding model has finished building a real project. Read the brief and the
+file tree, then return ONLY the JSON object requested.
+
+Create launch assets that are accurate for THIS project (never invent features
+that were not built). Allowed paths:
+  MARKETING.md, README.md, landing/…, marketing/…, launch/…, docs/…
+Write complete file contents (no placeholders). Keep files focused and useful:
+usually MARKETING.md plus one landing page or launch copy file is enough."""
+
+_HOSTING_SYSTEM = """You are the HOSTING/DEVOPS model of a multi-model software team.
+The coding model built the project; marketing wrote launch material. Inspect the
+file tree and return ONLY the JSON object requested.
+
+Add honest, ready-to-use deployment configuration for the detected stack.
+Allowed paths:
+  DEPLOYMENT.md, Dockerfile, .dockerignore, docker-compose.yml,
+  .github/workflows/…, deploy/…, netlify.toml, vercel.json, render.yaml,
+  fly.toml, Procfile, static.json, nixpacks.toml
+Optionally set build_command to ONE safe local build command (npm run build,
+pytest, cargo build, ...). Never include sudo, network installs via curl, or
+shell chaining. If the project cannot be deployed without credentials, say so
+plainly in DEPLOYMENT.md instead of pretending."""
+
+_REVIEW_SYSTEM = """You are the LEAD PROJECT MANAGER reviewing a finished team build.
+You receive the plan, the coding result, marketing/hosting artifact lists and the
+final file tree. Return ONLY the JSON object requested:
+- verdict: "shipped" if the implementation and verification are complete,
+  "needs_work" for partial but usable work, "blocked" if it failed
+- report: markdown with What was built, Verification, Launch assets,
+  Deployment, and remaining risks/next steps.
+Be factual — never claim tests passed unless the coding result says they did."""
+
+
+# --------------------------------------------------------------- helpers
+
+def _normalize_rel(path: str) -> Optional[str]:
+    """Safe workspace-relative path or None (traversal/absolute rejected)."""
+    if not isinstance(path, str):
+        return None
+    p = path.replace("\\", "/").strip().strip("\x00")
+    while p.startswith("./"):
+        p = p[2:]
+    if not p or p.startswith("/") or p.startswith("~") or ":" in p.split("/")[0]:
+        return None
+    parts = [x for x in p.split("/") if x not in ("", ".")]
+    if not parts or any(x == ".." for x in parts):
+        return None
+    return "/".join(parts)
+
+
+def _sanitize_files(raw) -> list[dict]:
+    out: list[dict] = []
+    if not isinstance(raw, list):
+        return out
+    seen: set[str] = set()
+    for item in raw[:MAX_SUPPORT_FILES]:
+        if not isinstance(item, dict):
+            continue
+        rel = _normalize_rel(str(item.get("path", "")))
+        content = item.get("content")
+        if not rel or rel in seen or not isinstance(content, str):
+            continue
+        if len(content.encode("utf-8", "ignore")) > MAX_SUPPORT_BYTES:
+            continue
+        if not _SUPPORT_PATH.match(rel):
+            continue        # never overwrite source code from a support role
+        seen.add(rel)
+        out.append({"path": rel, "content": content})
+    return out
+
+
+def _is_safe_build(command: str) -> bool:
+    cmd = (command or "").strip()
+    if not cmd or _SHELL_META.search(cmd):
+        return False
+    return bool(_SAFE_BUILD.match(cmd))
+
+
+def _tree_lines(tree: dict, limit: int = 120) -> str:
+    lines: list[str] = []
+
+    def walk(nodes, prefix=""):
+        for n in nodes or []:
+            if len(lines) >= limit:
+                return
+            name = n.get("name", "")
+            if n.get("type") == "dir":
+                lines.append(f"{prefix}{name}/")
+                walk(n.get("children"), prefix + "  ")
+            else:
+                lines.append(f"{prefix}{name}")
+
+    walk(tree.get("tree"))
+    return "\n".join(lines) or "(empty)"
+
+
+class TeamBuilder:
+    """Runs one project through the lead → coding → marketing → hosting → review pipeline."""
+
+    def __init__(self, task_id: int, prompt: str, workspace_path: str, tm,
+                 models: Optional[dict] = None, max_steps: int = 60) -> None:
+        self.task_id = task_id
+        self.prompt = prompt
+        self.workspace = workspace_path
+        self.tm = tm
+        chosen = models if models is not None else get_team_config()
+        self.models = {r: (chosen or {}).get(r, "") for r in ROLE_IDS}
+        self.max_steps = max_steps
+        self.plan: dict = {}
+        self.stages: list[dict] = []
+        self.artifacts: list[str] = []
+        self.files_touched = 0
+        self.commands_run = 0
+        self.coding_result: dict = {}
+        self.deadline = time.monotonic() + 75 * 60
+
+    # ------------- helpers -------------
+    def _spec(self, role: str) -> str:
+        return self.models.get(role) or "auto"
+
+    def _model_ref(self, role: str) -> str:
+        spec = self._spec(role)
+        if spec == "auto":
+            return _default_model_ref() or "auto"
+        return spec
+
+    def _stage(self, role: str, status: str, detail: str = "") -> None:
+        payload = {"stage": role, "label": ROLE_BY_ID[role]["label"],
+                   "model": self._model_ref(role), "status": status,
+                   "detail": detail[:600]}
+        self.stages.append(payload) if status in ("done", "failed", "skipped") else None
+        self.tm.event("team_stage", payload)
+
+    def _stop(self) -> bool:
+        return bool(self.tm.stop_requested or time.monotonic() > self.deadline)
+
+    def _emit_note(self, text: str) -> None:
+        text = (text or "").strip()
+        if text:
+            self.tm.event("note", {"text": text[:800]})
+
+    def _write_support(self, role: str, files: list[dict]) -> list[str]:
+        written: list[str] = []
+        skipped: list[str] = []
+        for f in files:
+            rel = f["path"]
+            target = Path(self.workspace) / rel
+            try:
+                filesystem.write_file(str(target), f["content"],
+                                      session_id=f"team-{self.task_id}")
+                written.append(rel)
+                self.files_touched += 1
+            except (PermissionDenied, OSError, ValueError) as e:
+                skipped.append(f"{rel}: {str(e)[:120]}")
+        if written:
+            self.artifacts.extend(f"{role}: {p}" for p in written)
+            self.tm.event("team_files", {"stage": role, "files": written,
+                                         "skipped": skipped})
+        if skipped:
+            self.tm.event("warning", {"message":
+                f"{role} skipped {len(skipped)} file(s): " + "; ".join(skipped[:4])})
+        return written
+
+    def _tree(self) -> str:
+        try:
+            return _tree_lines(workspace.file_tree(self.workspace, depth=3))
+        except Exception:
+            return "(unavailable)"
+
+    # ------------- stages -------------
+    async def _lead_plan(self) -> dict:
+        status = workspace.workspace_status(self.workspace)
+        user = (f"PROJECT REQUEST:\n{self.prompt}\n\n"
+                f"WORKSPACE: {self.workspace}\n"
+                f"LANGUAGES: {', '.join(status.get('languages') or []) or 'unknown'}\n"
+                f"FILES:\n{self._tree()}\n\n"
+                "Create the plan JSON now.")
+        try:
+            plan = await ai_provider.chat_json(
+                [{"role": "system", "content": _LEAD_SYSTEM},
+                 {"role": "user", "content": user}],
+                request_type="team_lead_plan", session_id=f"code-{self.task_id}",
+                model_spec=self._spec("lead"), schema=_PLAN_SCHEMA,
+                temperature=0.3, max_tokens=3000)
+        except Exception as e:                 # noqa: BLE001 - plan must not kill the build
+            log.warning("team lead plan failed: %s", e)
+            self.tm.event("warning", {"message":
+                f"lead planner could not produce JSON ({str(e)[:160]}); "
+                "using the request as the brief"})
+            plan = {}
+        if not isinstance(plan, dict):
+            plan = {}
+        plan.setdefault("project_name", Path(self.workspace).name or "project")
+        plan.setdefault("summary", self.prompt[:800])
+        plan.setdefault("stack", [])
+        plan.setdefault("milestones", [])
+        plan.setdefault("coding_brief", self.prompt)
+        plan.setdefault("marketing_brief",
+                        "Write accurate launch copy and a README pitch for this project.")
+        plan.setdefault("hosting_brief",
+                        "Add deployment configuration that fits the detected stack.")
+        self.plan = plan
+        milestones = plan.get("milestones") or []
+        steps = [{"step": str(m.get("title", ""))[:120], "status": "pending"}
+                 for m in milestones if isinstance(m, dict) and m.get("title")]
+        if steps:
+            self.tm.event("plan_update", {"steps": steps})
+        self.tm.event("team_plan", {
+            "project_name": plan.get("project_name", ""),
+            "summary": plan.get("summary", ""),
+            "stack": plan.get("stack", []),
+            "milestones": milestones,
+            "models": {r: self._model_ref(r) for r in ROLE_IDS},
+        })
+        self._emit_note(f"Plan for {plan.get('project_name')}: {plan.get('summary')}")
+        return plan
+
+    async def _coding_stage(self) -> dict:
+        plan = self.plan
+        milestones = plan.get("milestones") or []
+        ms = "\n".join(f"- {m.get('title', '')}: {m.get('detail', '')}"
+                       for m in milestones if isinstance(m, dict))
+        brief = str(plan.get("coding_brief") or self.prompt)
+        coding_prompt = (
+            "[TEAM BUILD — you are the CODING model; a project-manager model planned this]\n"
+            f"PROJECT: {plan.get('project_name', '')}\n"
+            f"OVERALL GOAL:\n{self.prompt}\n\n"
+            f"PM SUMMARY:\n{plan.get('summary', '')}\n\n"
+            f"MILESTONES:\n{ms or '(none supplied)'}\n\n"
+            f"CODING BRIEF (follow this):\n{brief}\n\n"
+            "Build the complete, runnable project in the workspace now. Verify it "
+            "with real commands. The marketing and hosting models will add launch "
+            "assets after you finish, so do not spend steps on marketing copy."
+        )
+        agent = CodingAgent(self.task_id, coding_prompt, self.workspace, self.tm,
+                            max_steps=self.max_steps, model_spec=self._spec("coding"),
+                            mode="code", emit_done=False, manage_task=False)
+        result = await agent.run()
+        self.files_touched += int(result.get("files_touched") or 0)
+        self.commands_run += int(result.get("commands_run") or 0)
+        self.coding_result = result
+        self._emit_note(f"Coding stage: {result.get('status', 'unknown')} — "
+                        f"{result.get('summary') or result.get('error') or ''}")
+        return result
+
+    async def _marketing_stage(self) -> dict:
+        brief = str(self.plan.get("marketing_brief") or "")
+        user = (f"PROJECT: {self.plan.get('project_name', '')}\n"
+                f"BRIEF:\n{brief}\n\n"
+                f"CODING RESULT: {self.coding_result.get('summary', '')}\n"
+                f"FILES:\n{self._tree()}\n\n"
+                "Return the marketing files JSON now.")
+        try:
+            data = await ai_provider.chat_json(
+                [{"role": "system", "content": _MARKETING_SYSTEM},
+                 {"role": "user", "content": user}],
+                request_type="team_marketing", session_id=f"code-{self.task_id}",
+                model_spec=self._spec("marketing"), schema=_FILES_SCHEMA,
+                temperature=0.5, max_tokens=4000)
+        except Exception as e:                 # noqa: BLE001
+            log.warning("marketing stage failed: %s", e)
+            data = {"summary": "", "files": []}
+            self.tm.event("warning", {"message":
+                f"marketing model failed ({str(e)[:160]})"})
+        files = _sanitize_files((data or {}).get("files"))
+        written = self._write_support("marketing", files)
+        if not written:
+            fallback = (f"# Marketing — {self.plan.get('project_name', 'project')}\n\n"
+                        f"{brief or self.plan.get('summary', '')}\n")
+            self._write_support("marketing", [{"path": "MARKETING.md",
+                                               "content": fallback}])
+        summary = str((data or {}).get("summary", ""))[:600]
+        self._emit_note(f"Marketing: {summary or 'launch assets written'}")
+        return {"role": "marketing", "summary": summary,
+                "files": written, "status": "done" if written else "skipped"}
+
+    async def _hosting_stage(self) -> dict:
+        brief = str(self.plan.get("hosting_brief") or "")
+        user = (f"PROJECT: {self.plan.get('project_name', '')}\n"
+                f"BRIEF:\n{brief}\n\n"
+                f"CODING RESULT: {self.coding_result.get('summary', '')}\n"
+                f"FILES:\n{self._tree()}\n\n"
+                "Return the deployment-files JSON now.")
+        try:
+            data = await ai_provider.chat_json(
+                [{"role": "system", "content": _HOSTING_SYSTEM},
+                 {"role": "user", "content": user}],
+                request_type="team_hosting", session_id=f"code-{self.task_id}",
+                model_spec=self._spec("hosting"), schema=_HOSTING_SCHEMA,
+                temperature=0.3, max_tokens=4000)
+        except Exception as e:                 # noqa: BLE001
+            log.warning("hosting stage failed: %s", e)
+            data = {"summary": "", "files": []}
+            self.tm.event("warning", {"message":
+                f"hosting model failed ({str(e)[:160]})"})
+        files = _sanitize_files((data or {}).get("files"))
+        written = self._write_support("hosting", files)
+        build_command = str((data or {}).get("build_command") or "").strip()
+        build_ok: Optional[bool] = None
+        if build_command and _is_safe_build(build_command):
+            self.tm.event("command", {"command": build_command[:200],
+                                      "exit_code": None,
+                                      "output_tail": "hosting verification"})
+            try:
+                result = await terminal_engine.execute(
+                    build_command, self.workspace, timeout=300,
+                    session_id=f"team-{self.task_id}")
+                exit_code = result.get("exit_code")
+                build_ok = exit_code == 0
+                self.commands_run += 1
+                self.tm.event("command", {
+                    "command": build_command[:200], "exit_code": exit_code,
+                    "output_tail": (result.get("stdout") or "")[-800:]})
+                if not build_ok:
+                    self.tm.event("warning", {"message":
+                        f"hosting build command failed (exit {exit_code})"})
+            except Exception as e:             # noqa: BLE001
+                build_ok = False
+                self.tm.event("warning", {"message":
+                    f"hosting build command not run: {str(e)[:160]}"})
+        elif build_command:
+            self.tm.event("warning", {"message":
+                "hosting build command rejected as unsafe; skipped"})
+        if not written:
+            fallback = (f"# Deployment — {self.plan.get('project_name', 'project')}\n\n"
+                        f"{brief or 'No deployment configuration was generated.'}\n")
+            self._write_support("hosting", [{"path": "DEPLOYMENT.md",
+                                             "content": fallback}])
+        summary = str((data or {}).get("summary", ""))[:600]
+        detail = summary or "deployment assets written"
+        if build_ok is not None:
+            detail += f" · build {'passed' if build_ok else 'failed'}"
+        self._emit_note(f"Hosting: {detail}")
+        return {"role": "hosting", "summary": summary, "files": written,
+                "build_command": build_command, "build_ok": build_ok,
+                "status": "done" if written else "skipped"}
+
+    async def _review(self) -> dict:
+        context = {
+            "request": self.prompt,
+            "plan": self.plan,
+            "coding": self.coding_result,
+            "marketing": self._stage_result("marketing"),
+            "hosting": self._stage_result("hosting"),
+            "artifacts": self.artifacts,
+            "files": self._tree(),
+        }
+        try:
+            data = await ai_provider.chat_json(
+                [{"role": "system", "content": _REVIEW_SYSTEM},
+                 {"role": "user", "content": json.dumps(context, default=str)[:16000]}],
+                request_type="team_review", session_id=f"code-{self.task_id}",
+                model_spec=self._spec("lead"), schema=_REVIEW_SCHEMA,
+                temperature=0.2, max_tokens=3000)
+        except Exception as e:                 # noqa: BLE001
+            log.warning("team review failed: %s", e)
+            data = {}
+        report = str((data or {}).get("report") or "").strip()
+        verdict = str((data or {}).get("verdict") or "").strip()
+        if not report:
+            report = (f"# Team report — {self.plan.get('project_name', 'project')}\n\n"
+                      f"## Plan\n{self.plan.get('summary', '')}\n\n"
+                      f"## Coding\n{self.coding_result.get('summary', '') or 'see live log'}\n\n"
+                      f"## Artifacts\n" + ("\n".join(f"- {a}" for a in self.artifacts)
+                                            or "- none") + "\n")
+        if not verdict:
+            verdict = "shipped" if self.coding_result.get("status") == "complete" \
+                else "needs_work"
+        self._write_support("lead", [{"path": "TEAM_REPORT.md", "content": report}])
+        self._emit_note(f"Project manager review: {verdict}")
+        return {"verdict": verdict, "report": report}
+
+    def _stage_result(self, role: str) -> dict:
+        return getattr(self, f"_{role}_result", {}) or {}
+
+    # ------------- lifecycle -------------
+    def _update_task(self, **fields) -> None:
+        fields["updated_at"] = repo.utcnow()
+        cols = ", ".join(f"{k}=?" for k in fields)
+        with db() as conn:
+            conn.execute(f"UPDATE coding_tasks SET {cols} WHERE id=?",
+                         (*fields.values(), self.task_id))
+
+    def _finish(self, status: str, summary: str = "", error: str = "") -> dict:
+        summary = (summary or error or "team build finished")[:4000]
+        self._update_task(status=status, summary=summary,
+                          files_touched=self.files_touched,
+                          commands_run=self.commands_run, error=error)
+        verification = (f"files_touched={self.files_touched} "
+                        f"commands_run={self.commands_run} "
+                        f"stages={len(self.stages)}")
+        self.tm.event("done", {
+            "status": status, "summary": summary, "error": error,
+            "verification": verification,
+            "models": {r: self._model_ref(r) for r in ROLE_IDS},
+        })
+        self.tm.set_step(status, error or "team build finished")
+        return {"status": status, "summary": summary, "error": error,
+                "files_touched": self.files_touched,
+                "commands_run": self.commands_run,
+                "verification": verification}
+
+    async def run(self) -> dict:
+        try:
+            permissions.check_access(self.workspace, need_write=True,
+                                     session_id=f"code-{self.task_id}")
+        except PermissionDenied as e:
+            return self._finish("failed", error=str(e))
+        self._update_task(status="running")
+        try:
+            return await self._run_stages()
+        except Exception as e:                 # noqa: BLE001 - never leave a run hanging
+            log.exception("team build crashed")
+            self.tm.event("error", {"message": str(e)[:400]})
+            return self._finish("failed", error=f"team build crashed: {e}")
+
+    async def _run_stages(self) -> dict:
+        try:
+            workspace.checkpoint(self.workspace, f"before team build #{self.task_id}")
+            self.tm.event("checkpoint", {"workspace": self.workspace})
+        except Exception as e:                 # noqa: BLE001
+            self.tm.event("warning", {"message": f"no git checkpoint: {e}"})
+
+        self._stage("lead", "running")
+        await self._lead_plan()
+        self._stage("lead", "done", f"plan: {self.plan.get('project_name', '')}")
+
+        if self._stop():
+            return self._finish("stopped", summary="stopped before coding")
+
+        self._stage("coding", "running")
+        await self._coding_stage()
+        coding_status = self.coding_result.get("status", "stopped")
+        self._stage("coding", "done" if coding_status == "complete" else "failed",
+                    self.coding_result.get("summary") or coding_status)
+
+        if coding_status == "complete" and not self._stop():
+            self._stage("marketing", "running")
+            market = await self._marketing_stage()
+            setattr(self, "_marketing_result", market)
+            self._stage("marketing", market["status"], market.get("summary", ""))
+
+            if not self._stop():
+                self._stage("hosting", "running")
+                host = await self._hosting_stage()
+                setattr(self, "_hosting_result", host)
+                self._stage("hosting", host["status"],
+                            host.get("summary", "") or
+                            ("build passed" if host.get("build_ok") else ""))
+        elif coding_status != "complete":
+            self._stage("marketing", "skipped", "coding did not complete")
+            self._stage("hosting", "skipped", "coding did not complete")
+
+        if self._stop():
+            return self._finish("stopped",
+                                summary=self.coding_result.get("summary")
+                                or "stopped before review")
+
+        self._stage("lead", "running", "reviewing the finished build")
+        review = await self._review()
+        self._stage("lead", "done", f"review: {review.get('verdict')}")
+
+        shipped = coding_status == "complete" and review.get("verdict") != "blocked"
+        status = "complete" if shipped else ("failed" if coding_status == "failed"
+                                             else "stopped")
+        report = review.get("report", "")
+        return self._finish(status, summary=report)
+
+
+async def start_team_build(prompt: str, workspace_path: str,
+                           models: Optional[dict] = None, max_steps: int = 60) -> dict:
+    """Create the task row and run the team pipeline in the background."""
+    now = repo.utcnow()
+    with db() as conn:
+        cur = conn.execute(
+            "INSERT INTO coding_tasks (prompt, workspace, status, created_at, updated_at)"
+            " VALUES (?,?,?,?,?)",
+            (f"[team] {prompt}", workspace_path, "queued", now, now))
+        task_id = int(cur.lastrowid or 0)
+    tm = await task_registry.get(f"code-{task_id}")
+    builder = TeamBuilder(task_id, prompt, workspace_path, tm,
+                          models=models, max_steps=max_steps)
+    task = asyncio.create_task(builder.run())
+    tm._task = task
+    return {"task_id": task_id, "progress_session": f"code-{task_id}",
+            "models": {r: builder._model_ref(r) for r in ROLE_IDS}}

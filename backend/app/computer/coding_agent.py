@@ -115,7 +115,8 @@ STEP BUDGET: {max_steps} steps. Usually 4-8 steps are enough."""
 class CodingAgent:
     def __init__(self, task_id: int, prompt: str, workspace_path: str,
                  tm: TaskManager, max_steps: int = 80, model_spec: str = "auto",
-                 mode: str = "code", persona: str = "") -> None:
+                 mode: str = "code", persona: str = "",
+                 emit_done: bool = True, manage_task: bool = True) -> None:
         self.task_id = task_id
         self.prompt = prompt
         self.workspace = workspace_path
@@ -124,6 +125,11 @@ class CodingAgent:
         self.model_spec = model_spec
         self.mode = mode if mode in ("code", "computer") else "code"
         self.persona = (persona or "").strip()
+        # Team builds run several models in one event stream: the coding stage
+        # must not emit the final "done" event, and it must not own the task
+        # row's status (the orchestrator marks the whole team run finished).
+        self.emit_done = emit_done
+        self.manage_task = manage_task
         self.deadline = time.monotonic() + 45 * 60
         self.plan: list[dict] = []          # live todo list (update_plan)
         self.verified_run = False           # a real test/build ran with exit 0
@@ -159,7 +165,8 @@ class CodingAgent:
                                      session_id=f"code-{self.task_id}")
         except PermissionDenied as e:
             return self._finish("failed", error=str(e))
-        self._update_task(status="running")
+        if self.manage_task:
+            self._update_task(status="running")
         self.tm.set_step("planning", "inspecting workspace")
 
         # recoverable checkpoint before major modifications
@@ -433,11 +440,13 @@ class CodingAgent:
     def _finish(self, status: str, error: str = "", summary: str = "",
                 files_touched: int = 0, commands_run: int = 0,
                 verification: str = "") -> dict:
-        self._update_task(status=status, summary=summary or error,
-                          files_touched=files_touched, commands_run=commands_run,
-                          error=error)
-        self.tm.event("done", {"status": status, "summary": summary[:600], "error": error,
-                               "verification": verification})
+        if self.manage_task:
+            self._update_task(status=status, summary=summary or error,
+                              files_touched=files_touched,
+                              commands_run=commands_run, error=error)
+        self.tm.event("done" if self.emit_done else "stage_done",
+                      {"status": status, "summary": summary[:600], "error": error,
+                       "verification": verification})
         self.tm.set_step(status, error or "task finished")
         return {"status": status, "summary": summary, "error": error,
                 "files_touched": files_touched, "commands_run": commands_run,

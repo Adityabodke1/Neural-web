@@ -9,6 +9,7 @@ import Sources from "./pages/Sources";
 import Models from "./pages/Models";
 import History from "./pages/History";
 import Agent from "./pages/Agent";
+import Team from "./pages/Team";
 import Settings from "./pages/Settings";
 import { getWorkspace, onWorkspace, shortPath } from "./workspace";
 import { desktop, isDesktop } from "./desktop";
@@ -20,6 +21,7 @@ const NAV: { section: string; items: { to: string; label: string }[] }[] = [
       { to: "/", label: "Chat" },
       { to: "/create", label: "Create" },
       { to: "/agent", label: "Coding agent" },
+      { to: "/team", label: "Project team" },
     ],
   },
   {
@@ -41,7 +43,7 @@ const NAV: { section: string; items: { to: string; label: string }[] }[] = [
   },
 ];
 
-const VERSION = "v3.0.6";
+const VERSION = "v3.1.0";
 
 function TitleBar() {
   if (!isDesktop) return null;
@@ -267,6 +269,7 @@ export default function App() {
               <Routes>
                 <Route path="/create" element={<Create />} />
                 <Route path="/agent" element={<Agent />} />
+                <Route path="/team" element={<Team />} />
                 <Route path="/research" element={<Research />} />
                 <Route path="/results" element={<Results />} />
                 <Route path="/results/:sessionId" element={<Results />} />
