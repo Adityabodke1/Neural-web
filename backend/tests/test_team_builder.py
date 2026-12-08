@@ -76,6 +76,122 @@ def test_normalize_plan_accepts_loose_model_shapes():
     ]
 
 
+def test_normalize_graph_drops_invalid_nodes_and_edges():
+    nodes, edges = tb._normalize_graph({
+        "nodes": [
+            {"id": "a", "kind": "plan", "prompt": "build x"},
+            {"id": "a", "kind": "coding"},           # duplicate id
+            {"id": "bad id!", "kind": "coding"},     # invalid id
+            {"id": "b", "kind": "unknown", "title": "Worker"},
+        ],
+        "edges": [{"from": "a", "to": "b"}, {"from": "a", "to": "b"},
+                  {"from": "a", "to": "missing"}, {"from": "b", "to": "b"}],
+    })
+    assert [n["id"] for n in nodes] == ["a", "b"]
+    assert nodes[1]["kind"] == "task"          # unknown kinds become tasks
+    assert edges == [{"from": "a", "to": "b"}]
+
+
+def test_graph_runner_executes_dependencies_and_tags_nodes(monkeypatch, ws):
+    calls: list[str] = []
+
+    async def fake_chat_json(messages, **kwargs):
+        request_type = kwargs.get("request_type", "")
+        calls.append(request_type)
+        if request_type == "team_lead_plan":
+            return {"project_name": "graph demo", "summary": "A tiny site.",
+                    "coding_brief": "index.html", "stack": ["HTML"]}
+        if request_type == "team_marketing":
+            return {"summary": "copy", "files": [
+                {"path": "MARKETING.md", "content": "# Marketing"}]}
+        if request_type == "team_hosting":
+            return {"summary": "deploy", "files": [
+                {"path": "DEPLOYMENT.md", "content": "# Deploy"}]}
+        if request_type == "team_review":
+            return {"verdict": "shipped", "report": "# Report\n\ngraph ok"}
+        return {}
+
+    async def fake_chat(messages, **kwargs):
+        calls.append(kwargs.get("request_type", ""))
+        return "task node output"
+
+    class FakeCoding:
+        def __init__(self, task_id, prompt, workspace, tm, **kwargs):
+            self.workspace = workspace
+
+        async def run(self):
+            filesystem.write_file(os.path.join(self.workspace, "index.html"),
+                                  "<h1>graph</h1>", session_id="test")
+            return {"status": "complete", "summary": "built index.html",
+                    "files_touched": 1, "commands_run": 1}
+
+    monkeypatch.setattr(tb.ai_provider, "chat_json", fake_chat_json)
+    monkeypatch.setattr(tb.ai_provider, "chat", fake_chat)
+    monkeypatch.setattr(tb, "CodingAgent", FakeCoding)
+
+    graph = {
+        "nodes": [
+            {"id": "plan", "kind": "plan", "title": "Plan", "prompt": "build a site"},
+            {"id": "code", "kind": "coding", "title": "Code", "prompt": "build it"},
+            {"id": "mkt", "kind": "marketing", "title": "Marketing", "prompt": "copy"},
+            {"id": "host", "kind": "hosting", "title": "Hosting", "prompt": "deploy"},
+            {"id": "review", "kind": "review", "title": "Review", "prompt": "review"},
+            {"id": "sum", "kind": "task", "title": "Summary", "prompt": "summarize"},
+        ],
+        "edges": [
+            {"from": "plan", "to": "code"},
+            {"from": "code", "to": "mkt"},
+            {"from": "code", "to": "host"},
+            {"from": "mkt", "to": "review"},
+            {"from": "host", "to": "review"},
+            {"from": "review", "to": "sum"},
+        ],
+    }
+    tm = TaskManager("code-team-graph")
+    builder = tb.TeamBuilder(4244, "build a site", ws, tm, models={},
+                             graph=graph)
+    builder._update_task = lambda **fields: None
+    result = asyncio.run(builder.run())
+
+    assert result["status"] == "complete"
+    # Plan and coding are ordered; marketing/hosting are independent.
+    assert calls[0] == "team_lead_plan"
+    assert calls[-1] == "team_node"
+    assert {"team_marketing", "team_hosting"}.issubset(set(calls))
+    assert os.path.exists(os.path.join(ws, "MARKETING.md"))
+    assert os.path.exists(os.path.join(ws, "DEPLOYMENT.md"))
+    assert os.path.exists(os.path.join(ws, "TEAM_REPORT.md"))
+
+    stages = [e["payload"] for e in tm.events if e["type"] == "team_stage"]
+    done = {p["node"] for p in stages if p["status"] == "done"}
+    assert {"plan", "code", "mkt", "host", "review", "sum"}.issubset(done)
+    order = [p["node"] for p in stages if p["status"] == "running"]
+    assert order[0] == "plan"
+    assert order[1] == "code"
+    assert order[-1] == "sum"
+    notes = [e["payload"] for e in tm.events if e["type"] == "note"]
+    assert any(n.get("node") == "sum" and "task node output" in n.get("text", "")
+               for n in notes)
+
+
+def test_graph_cycle_is_reported_as_failed(monkeypatch, ws):
+    monkeypatch.setattr(tb.ai_provider, "chat_json",
+                        lambda messages, **kw: {})
+    tm = TaskManager("code-team-cycle")
+    graph = {
+        "nodes": [{"id": "a", "kind": "task", "prompt": "a"},
+                  {"id": "b", "kind": "task", "prompt": "b"}],
+        "edges": [{"from": "a", "to": "b"}, {"from": "b", "to": "a"}],
+    }
+    builder = tb.TeamBuilder(4245, "cycle", ws, tm, models={}, graph=graph)
+    builder._update_task = lambda **fields: None
+    result = asyncio.run(builder.run())
+    assert result["status"] == "failed"
+    stages = [e["payload"] for e in tm.events if e["type"] == "team_stage"]
+    assert {p["node"] for p in stages} == {"a", "b"}
+    assert all(p["status"] == "failed" for p in stages)
+
+
 # ------------------------------------------------------------ team config
 
 def _fake_model(ref: str):

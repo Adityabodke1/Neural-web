@@ -269,6 +269,10 @@ final file tree. Return ONLY the JSON object requested:
   Deployment, and remaining risks/next steps.
 Be factual — never claim tests passed unless the coding result says they did."""
 
+_TASK_SYSTEM = """You are one node in a visual project-build graph. Complete the
+node's task using the upstream context. Be factual and concise. Never claim you
+changed files or ran commands unless the task actually used tools."""
+
 
 # --------------------------------------------------------------- helpers
 
@@ -376,11 +380,65 @@ def _normalize_plan(plan: dict) -> dict:
     return plan
 
 
+GRAPH_KINDS = {"plan", "coding", "marketing", "hosting", "review", "task"}
+GRAPH_MAX_NODES = 24
+GRAPH_MAX_EDGES = 64
+_GRAPH_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+
+
+def _normalize_graph(raw: dict) -> tuple[list[dict], list[dict]]:
+    """Validate a user-drawn node graph and drop malformed entries.
+
+    Nodes carry their own prompt and optional model, so the same backend can
+    run the default pipeline or any graph the user builds in the canvas.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError("graph must be an object")
+    raw_nodes = raw.get("nodes")
+    raw_edges = raw.get("edges") or []
+    if not isinstance(raw_nodes, list) or not raw_nodes:
+        raise ValueError("graph needs at least one node")
+    nodes: list[dict] = []
+    seen: set[str] = set()
+    for item in raw_nodes[:GRAPH_MAX_NODES]:
+        if not isinstance(item, dict):
+            continue
+        nid = str(item.get("id") or "").strip()
+        if not _GRAPH_ID.match(nid) or nid in seen:
+            continue
+        kind = str(item.get("kind") or "task").strip().lower()
+        if kind not in GRAPH_KINDS:
+            kind = "task"
+        seen.add(nid)
+        nodes.append({
+            "id": nid,
+            "kind": kind,
+            "title": str(item.get("title") or kind.title())[:80],
+            "prompt": str(item.get("prompt") or "")[:4000],
+            "model": str(item.get("model") or "")[:200],
+        })
+    if not nodes:
+        raise ValueError("graph has no valid nodes")
+    edges: list[dict] = []
+    pairs: set[tuple[str, str]] = set()
+    if isinstance(raw_edges, list):
+        for item in raw_edges[:GRAPH_MAX_EDGES]:
+            if not isinstance(item, dict):
+                continue
+            a = str(item.get("from") or "")
+            b = str(item.get("to") or "")
+            if a in seen and b in seen and a != b and (a, b) not in pairs:
+                pairs.add((a, b))
+                edges.append({"from": a, "to": b})
+    return nodes, edges
+
+
 class TeamBuilder:
-    """Runs one project through the lead → coding → marketing → hosting → review pipeline."""
+    """Runs a project through a model graph (default: lead → coding → support → review)."""
 
     def __init__(self, task_id: int, prompt: str, workspace_path: str, tm,
-                 models: Optional[dict] = None, max_steps: int = 60) -> None:
+                 models: Optional[dict] = None, max_steps: int = 60,
+                 graph: Optional[dict] = None) -> None:
         self.task_id = task_id
         self.prompt = prompt
         self.workspace = workspace_path
@@ -388,6 +446,8 @@ class TeamBuilder:
         chosen = models if models is not None else get_team_config()
         self.models = {r: (chosen or {}).get(r, "") for r in ROLE_IDS}
         self.max_steps = max_steps
+        self.graph = graph
+        self.node_outputs: dict[str, dict] = {}
         self.plan: dict = {}
         self.stages: list[dict] = []
         self.artifacts: list[str] = []
@@ -721,6 +781,9 @@ class TeamBuilder:
         try:
             # Hard ceiling for the whole run so a stuck model can never leave the
             # task "running" forever; the per-stage timeout fires far sooner.
+            if self.graph:
+                return await asyncio.wait_for(self._run_graph(self.graph),
+                                              timeout=75 * 60)
             return await asyncio.wait_for(self._run_stages(), timeout=75 * 60)
         except asyncio.TimeoutError:
             msg = "team build timed out after 75 minutes"
@@ -730,6 +793,386 @@ class TeamBuilder:
             log.exception("team build crashed")
             self.tm.event("error", {"message": str(e)[:400]})
             return self._finish("failed", error=f"team build crashed: {e}")
+
+    # ------------- user-drawn graph -------------
+    def _node_spec(self, node: dict) -> str:
+        spec = (node.get("model") or "").strip()
+        if spec:
+            return spec
+        role = "lead" if node["kind"] in ("plan", "review", "task") else node["kind"]
+        return self._spec(role)
+
+    def _node_model(self, node: dict) -> str:
+        spec = self._node_spec(node)
+        return _default_model_ref() or "auto" if spec == "auto" else spec
+
+    def _node_stage(self, node: dict, status: str, detail: str = "") -> None:
+        nid = node["id"]
+        now = time.monotonic()
+        if status == "running":
+            self._stage_started[nid] = now
+        payload = {"stage": node["kind"], "node": nid, "label": node["title"],
+                   "model": self._node_model(node), "status": status,
+                   "detail": detail[:600], "kind": node["kind"]}
+        if status in ("done", "failed", "skipped") and nid in self._stage_started:
+            payload["elapsed_ms"] = int((now - self._stage_started[nid]) * 1000)
+        if status in ("done", "failed", "skipped"):
+            self.stages.append(payload)
+        self.tm.event("team_stage", payload)
+
+    def _node_context(self, deps: list[str]) -> str:
+        parts: list[str] = []
+        for dep in deps:
+            out = self.node_outputs.get(dep) or {}
+            if out.get("summary"):
+                parts.append(f"[{out.get('title') or dep}]\n"
+                             f"{str(out['summary'])[:2200]}")
+            if out.get("files"):
+                parts.append("files: " + ", ".join(str(x) for x in out["files"][:16]))
+        return "\n\n".join(parts) or "(no upstream output)"
+
+    def _write_node_files(self, node: dict, files: list[dict]) -> list[str]:
+        written: list[str] = []
+        skipped: list[str] = []
+        for f in files:
+            rel = f["path"]
+            target = Path(self.workspace) / rel
+            try:
+                filesystem.write_file(str(target), f["content"],
+                                      session_id=f"team-{self.task_id}")
+                written.append(rel)
+                self.files_touched += 1
+            except (PermissionDenied, OSError, ValueError) as e:
+                skipped.append(f"{rel}: {str(e)[:120]}")
+        if written:
+            self.artifacts.extend(f"{node['id']}: {p}" for p in written)
+            self.tm.event("team_files", {"stage": node["kind"], "node": node["id"],
+                                         "files": written, "skipped": skipped})
+        if skipped:
+            self.tm.event("warning", {"node": node["id"], "message":
+                f"{node['title']} skipped {len(skipped)} file(s): "
+                + "; ".join(skipped[:4])})
+        return written
+
+    async def _run_graph(self, raw: dict) -> dict:
+        try:
+            nodes, edges = _normalize_graph(raw)
+        except ValueError as e:
+            return self._finish("failed", error=str(e))
+
+        incoming: dict[str, list[str]] = {n["id"]: [] for n in nodes}
+        for e in edges:
+            incoming[e["to"]].append(e["from"])
+
+        # An empty plan node inherits the top-level request as its prompt.
+        if not any(n["prompt"].strip() for n in nodes) and self.prompt.strip():
+            root = next((n for n in nodes if not incoming[n["id"]]), nodes[0])
+            root["prompt"] = self.prompt
+
+        pending = {n["id"]: n for n in nodes}
+        done: set[str] = set()
+        while pending:
+            if self._stop():
+                for n in pending.values():
+                    self._node_stage(n, "skipped", "stopped")
+                break
+            ready = [n for n in pending.values()
+                     if all(d in done for d in incoming[n["id"]])]
+            if not ready:
+                self.tm.event("error", {"message": "graph has a cycle"})
+                for n in pending.values():
+                    self.node_outputs[n["id"]] = {
+                        "status": "failed", "summary": "cycle in graph", "files": []}
+                    self._node_stage(n, "failed", "cycle in graph")
+                break
+
+            # One coding node at a time (its tool events are global), while
+            # independent support nodes run alongside it.
+            coding = [n for n in ready if n["kind"] == "coding"]
+            support = [n for n in ready if n["kind"] != "coding"]
+            batch = ([coding[0]] if coding else []) + support
+            results = await asyncio.gather(
+                *(self._run_graph_node(n, incoming[n["id"]]) for n in batch),
+                return_exceptions=True)
+            for n, res in zip(batch, results):
+                if isinstance(res, BaseException):
+                    log.exception("graph node crashed", exc_info=res)
+                    self.tm.event("warning", {"node": n["id"],
+                                              "message": str(res)[:200]})
+                    self.node_outputs[n["id"]] = {
+                        "status": "failed", "summary": str(res)[:400], "files": []}
+                done.add(n["id"])
+                pending.pop(n["id"], None)
+
+        outs = list(self.node_outputs.values())
+        failed = any(o.get("status") == "failed" for o in outs)
+        if self._stop():
+            status = "stopped"
+        elif failed:
+            status = "failed"
+        else:
+            status = "complete"
+
+        review_summary = ""
+        for n in nodes:
+            if n["kind"] == "review":
+                out = self.node_outputs.get(n["id"]) or {}
+                if out.get("summary"):
+                    review_summary = str(out["summary"])
+        if not review_summary:
+            parts = [str(o.get("summary") or "").strip() for o in outs]
+            review_summary = "\n\n".join(p for p in parts if p)[:4000]
+        return self._finish(status, summary=review_summary or "graph finished")
+
+    async def _run_graph_node(self, node: dict, deps: list[str]) -> dict:
+        self._node_stage(node, "running")
+        try:
+            kind = node["kind"]
+            if kind == "plan":
+                result = await self._run_node_plan(node, deps)
+            elif kind == "coding":
+                result = await self._run_node_coding(node, deps)
+            elif kind in ("marketing", "hosting"):
+                result = await self._run_node_support(node, deps, kind)
+            elif kind == "review":
+                result = await self._run_node_review(node, deps)
+            else:
+                result = await self._run_node_task(node, deps)
+        except Exception as e:                 # noqa: BLE001 - a node must not kill the graph
+            log.warning("graph node %s failed: %s", node["id"], e)
+            result = {"status": "failed",
+                      "summary": f"{node['title']}: {str(e)[:400]}", "files": []}
+
+        status = str(result.get("status") or "done")
+        if status == "complete":
+            status = "done"
+        if status not in ("done", "failed"):
+            status = "done"
+        result["status"] = status
+        result.setdefault("title", node["title"])
+        self.node_outputs[node["id"]] = result
+        self._node_stage(node, status, str(result.get("summary") or ""))
+        return result
+
+    async def _run_node_plan(self, node: dict, deps: list[str]) -> dict:
+        request = node["prompt"].strip() or self.prompt
+        if not self.prompt.strip():
+            self.prompt = request
+        try:
+            status = workspace.workspace_status(self.workspace)
+        except Exception:
+            status = {}
+        user = (f"PROJECT REQUEST:\n{request}\n\n"
+                f"WORKSPACE: {self.workspace}\n"
+                f"LANGUAGES: {', '.join(status.get('languages') or []) or 'unknown'}\n"
+                f"UPSTREAM:\n{self._node_context(deps)}\n\n"
+                f"FILES:\n{self._tree()}\n\n"
+                "Create the plan JSON now.")
+        try:
+            plan = await asyncio.wait_for(ai_provider.chat_json(
+                [{"role": "system", "content": _LEAD_SYSTEM},
+                 {"role": "user", "content": user}],
+                request_type="team_lead_plan", session_id=f"code-{self.task_id}",
+                model_spec=self._node_spec(node), schema=_PLAN_SCHEMA,
+                temperature=0.3, max_tokens=3000), timeout=STAGE_TIMEOUT)
+        except Exception as e:                 # noqa: BLE001 - plan must not kill the build
+            log.warning("graph plan node failed: %s", e)
+            self.tm.event("warning", {"node": node["id"], "message":
+                f"planner could not produce JSON ({str(e)[:160]}); "
+                "using the request as the brief"})
+            plan = {}
+        if not isinstance(plan, dict):
+            plan = {}
+        plan.setdefault("project_name", Path(self.workspace).name or "project")
+        plan.setdefault("summary", request[:800])
+        plan.setdefault("stack", [])
+        plan.setdefault("milestones", [])
+        plan.setdefault("coding_brief", request)
+        plan.setdefault("marketing_brief",
+                        "Write accurate launch copy and a README pitch for this project.")
+        plan.setdefault("hosting_brief",
+                        "Add deployment configuration that fits the detected stack.")
+        plan = _normalize_plan(plan)
+        self.plan = plan
+        milestones = plan.get("milestones") or []
+        steps = [{"step": str(m.get("title", ""))[:120], "status": "pending"}
+                 for m in milestones if isinstance(m, dict) and m.get("title")]
+        if steps:
+            self.tm.event("plan_update", {"steps": steps})
+        self.tm.event("team_plan", {
+            "project_name": plan.get("project_name", ""),
+            "summary": plan.get("summary", ""),
+            "stack": plan.get("stack", []),
+            "milestones": milestones,
+            "models": {r: self._model_ref(r) for r in ROLE_IDS},
+        })
+        self._emit_note(str(plan.get("summary") or request), node["id"])
+        return {"status": "done", "summary": str(plan.get("summary") or request),
+                "files": [], "title": node["title"], "plan": plan}
+
+    async def _run_node_coding(self, node: dict, deps: list[str]) -> dict:
+        request = node["prompt"].strip() or "Build the complete, runnable project."
+        plan = self.plan or {}
+        coding_prompt = (
+            "[TEAM BUILD — you are a CODING node in a project graph]\n"
+            f"PROJECT: {plan.get('project_name') or Path(self.workspace).name}\n"
+            f"OVERALL GOAL:\n{plan.get('summary') or self.prompt}\n\n"
+            f"YOUR TASK:\n{request}\n\n"
+            f"UPSTREAM CONTEXT:\n{self._node_context(deps)}\n\n"
+            "Build the complete, runnable project in the workspace now. Verify it "
+            "with real commands. Other nodes may add launch/deploy assets after "
+            "you, so do not spend steps on marketing copy."
+        )
+        agent = CodingAgent(self.task_id, coding_prompt, self.workspace, self.tm,
+                            max_steps=self.max_steps,
+                            model_spec=self._node_spec(node),
+                            mode="code", emit_done=False, manage_task=False)
+        result = await agent.run()
+        self.files_touched += int(result.get("files_touched") or 0)
+        self.commands_run += int(result.get("commands_run") or 0)
+        self.coding_result = result
+        self._emit_note(f"Coding: {result.get('status', 'unknown')} — "
+                        f"{result.get('summary') or result.get('error') or ''}",
+                        node["id"])
+        return {"status": result.get("status", "done"),
+                "summary": (result.get("summary") or result.get("error")
+                            or "coding finished"),
+                "files": [], "title": node["title"]}
+
+    async def _run_node_support(self, node: dict, deps: list[str],
+                                kind: str) -> dict:
+        default = ("Write accurate launch copy, a README pitch and landing content."
+                   if kind == "marketing"
+                   else "Add deployment configuration that fits the detected stack.")
+        request = node["prompt"].strip() or default
+        project = self.plan.get("project_name") or Path(self.workspace).name
+        user = (f"PROJECT: {project}\n"
+                f"YOUR TASK:\n{request}\n\n"
+                f"UPSTREAM CONTEXT:\n{self._node_context(deps)}\n\n"
+                f"FILES:\n{self._tree()}\n\n"
+                "Return the files JSON now.")
+        schema = _FILES_SCHEMA if kind == "marketing" else _HOSTING_SCHEMA
+        system = _MARKETING_SYSTEM if kind == "marketing" else _HOSTING_SYSTEM
+        try:
+            data = await asyncio.wait_for(ai_provider.chat_json(
+                [{"role": "system", "content": system},
+                 {"role": "user", "content": user}],
+                request_type=f"team_{kind}", session_id=f"code-{self.task_id}",
+                model_spec=self._node_spec(node), schema=schema,
+                temperature=0.5 if kind == "marketing" else 0.3,
+                max_tokens=4000), timeout=STAGE_TIMEOUT)
+        except Exception as e:                 # noqa: BLE001
+            log.warning("%s node failed: %s", kind, e)
+            data = {"summary": "", "files": []}
+            self.tm.event("warning", {"node": node["id"], "message":
+                f"{kind} model failed ({str(e)[:160]})"})
+
+        written = self._write_node_files(
+            node, _sanitize_files((data or {}).get("files")))
+        summary = str((data or {}).get("summary", ""))[:600]
+        build_ok: Optional[bool] = None
+        command = str((data or {}).get("build_command") or "").strip()
+        if kind == "hosting" and command:
+            if _is_safe_build(command):
+                self.tm.event("command", {"node": node["id"], "command": command[:200],
+                                          "exit_code": None,
+                                          "output_tail": "hosting verification"})
+                try:
+                    result = await terminal_engine.execute(
+                        command, self.workspace, timeout=300,
+                        session_id=f"team-{self.task_id}")
+                    exit_code = result.get("exit_code")
+                    build_ok = exit_code == 0
+                    self.commands_run += 1
+                    self.tm.event("command", {
+                        "node": node["id"], "command": command[:200],
+                        "exit_code": exit_code,
+                        "output_tail": (result.get("stdout") or "")[-800:]})
+                    if not build_ok:
+                        self.tm.event("warning", {"node": node["id"], "message":
+                            f"hosting build command failed (exit {exit_code})"})
+                except Exception as e:         # noqa: BLE001
+                    build_ok = False
+                    self.tm.event("warning", {"node": node["id"], "message":
+                        f"hosting build command not run: {str(e)[:160]}"})
+            else:
+                self.tm.event("warning", {"node": node["id"], "message":
+                    "hosting build command rejected as unsafe; skipped"})
+
+        if not written:
+            filename = "MARKETING.md" if kind == "marketing" else "DEPLOYMENT.md"
+            fallback = (f"# {kind.title()} — {project}\n\n{request}\n")
+            written = self._write_node_files(
+                node, [{"path": filename, "content": fallback}])
+
+        detail = summary or f"{kind} assets written"
+        if build_ok is not None:
+            detail += f" · build {'passed' if build_ok else 'failed'}"
+        self._emit_note(detail, node["id"])
+        return {"status": "done", "summary": summary or detail,
+                "files": written, "title": node["title"], "build_ok": build_ok}
+
+    async def _run_node_review(self, node: dict, deps: list[str]) -> dict:
+        context = {
+            "request": node["prompt"].strip() or self.prompt,
+            "plan": self.plan,
+            "outputs": {
+                nid: {"summary": out.get("summary"), "files": out.get("files"),
+                      "status": out.get("status")}
+                for nid, out in self.node_outputs.items()
+            },
+            "upstream": self._node_context(deps),
+            "artifacts": self.artifacts,
+            "files": self._tree(),
+        }
+        try:
+            data = await asyncio.wait_for(ai_provider.chat_json(
+                [{"role": "system", "content": _REVIEW_SYSTEM},
+                 {"role": "user",
+                  "content": json.dumps(context, default=str)[:16000]}],
+                request_type="team_review", session_id=f"code-{self.task_id}",
+                model_spec=self._node_spec(node), schema=_REVIEW_SCHEMA,
+                temperature=0.2, max_tokens=3000), timeout=STAGE_TIMEOUT)
+        except Exception as e:                 # noqa: BLE001
+            log.warning("graph review node failed: %s", e)
+            data = {}
+        report = str((data or {}).get("report") or "").strip()
+        verdict = str((data or {}).get("verdict") or "").strip()
+        if not report:
+            report = (f"# Team report — "
+                      f"{self.plan.get('project_name') or Path(self.workspace).name}\n\n"
+                      f"## Outputs\n"
+                      + ("\n".join(
+                          f"- {o.get('title') or nid}: {o.get('summary', '')[:500]}"
+                          for nid, o in self.node_outputs.items()) or "- none")
+                      + "\n")
+        if not verdict:
+            verdict = "shipped" if not any(
+                o.get("status") == "failed" for o in self.node_outputs.values()
+            ) else "needs_work"
+        written = self._write_node_files(
+            node, _sanitize_files([{"path": "TEAM_REPORT.md", "content": report}]))
+        self._emit_note(f"Review: {verdict}", node["id"])
+        return {"status": "done", "summary": report, "files": written,
+                "title": node["title"], "verdict": verdict}
+
+    async def _run_node_task(self, node: dict, deps: list[str]) -> dict:
+        task = node["prompt"].strip() or node["title"]
+        user = (f"TASK:\n{task}\n\n"
+                f"UPSTREAM CONTEXT:\n{self._node_context(deps)}\n\n"
+                f"FILES:\n{self._tree()}\n\n"
+                "Answer concretely and concisely. This is one node in a larger "
+                "project build graph.")
+        text = await asyncio.wait_for(ai_provider.chat(
+            [{"role": "system", "content": _TASK_SYSTEM},
+             {"role": "user", "content": user}],
+            request_type="team_node", session_id=f"code-{self.task_id}",
+            model_spec=self._node_spec(node), temperature=0.3,
+            max_tokens=1800), timeout=STAGE_TIMEOUT)
+        summary = (text or "").strip()[:4000] or "(no output)"
+        self._emit_note(summary[:1200], node["id"])
+        return {"status": "done", "summary": summary, "files": [],
+                "title": node["title"]}
 
     async def _run_stages(self) -> dict:
         try:
@@ -811,8 +1254,9 @@ class TeamBuilder:
 
 
 async def start_team_build(prompt: str, workspace_path: str,
-                           models: Optional[dict] = None, max_steps: int = 60) -> dict:
-    """Create the task row and run the team pipeline in the background."""
+                           models: Optional[dict] = None, max_steps: int = 60,
+                           graph: Optional[dict] = None) -> dict:
+    """Create the task row and run the team graph in the background."""
     now = repo.utcnow()
     with db() as conn:
         cur = conn.execute(
@@ -822,7 +1266,7 @@ async def start_team_build(prompt: str, workspace_path: str,
         task_id = int(cur.lastrowid or 0)
     tm = await task_registry.get(f"code-{task_id}")
     builder = TeamBuilder(task_id, prompt, workspace_path, tm,
-                          models=models, max_steps=max_steps)
+                          models=models, max_steps=max_steps, graph=graph)
     task = asyncio.create_task(builder.run())
     tm._task = task
     return {"task_id": task_id, "progress_session": f"code-{task_id}",

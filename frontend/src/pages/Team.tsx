@@ -1,12 +1,47 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { MouseEvent as RMouseEvent, PointerEvent as RPointerEvent } from "react";
 import { api } from "../api";
-import { Badge, Card } from "../components/ui";
 import { getWorkspace, setWorkspace } from "../workspace";
 
-interface Role {
+// ---------------------------------------------------------------- types
+
+type NodeKind = "plan" | "coding" | "marketing" | "hosting" | "review" | "task";
+type StageStatus = "pending" | "running" | "done" | "failed" | "skipped";
+
+interface GraphNode {
   id: string;
-  label: string;
-  description: string;
+  kind: NodeKind;
+  title: string;
+  prompt: string;
+  model: string;
+  x: number; // percent of canvas width
+  y: number; // percent of canvas height
+}
+interface GraphEdge {
+  id: string;
+  from: string;
+  to: string;
+}
+interface Graph {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+}
+interface NodeState {
+  status: StageStatus;
+  detail: string;
+  model: string;
+  elapsedMs?: number;
+}
+interface LogLine {
+  node: string;
+  text: string;
+}
+interface Menu {
+  x: number;
+  y: number;
+  at?: { x: number; y: number };
+  nodeId?: string;
+  edgeId?: string;
 }
 interface TeamModel {
   ref: string;
@@ -16,7 +51,7 @@ interface TeamModel {
   default: boolean;
 }
 interface TeamMeta {
-  roles: Role[];
+  roles: { id: string; label: string; description: string }[];
   models: TeamModel[];
   selected: Record<string, string>;
   default_model: string;
@@ -26,83 +61,75 @@ interface Folder {
   os: string;
   active: boolean;
 }
-interface TaskRow {
-  id: number;
-  prompt: string;
-  workspace: string;
-  status: string;
-  files_touched: number;
-  commands_run: number;
-  summary: string | null;
-  error: string | null;
-  created_at: string;
-}
 
-type NodeId = "plan" | "coding" | "marketing" | "hosting" | "review";
-type StageStatus = "pending" | "running" | "done" | "failed" | "skipped";
+// ---------------------------------------------------------------- constants
 
-interface StageState {
-  status: StageStatus;
-  detail: string;
-  model: string;
-  elapsedMs?: number;
-}
-
-const NODES: {
-  id: NodeId;
-  title: string;
-  subtitle: string;
-  icon: string;
-  x: number;
-  y: number;
-}[] = [
-  { id: "plan", title: "Project Manager", subtitle: "Plan the build", icon: "◆", x: 50, y: 12 },
-  { id: "coding", title: "Coding", subtitle: "Build & verify", icon: "⌘", x: 50, y: 38 },
-  { id: "marketing", title: "Marketing", subtitle: "Launch assets", icon: "✦", x: 25, y: 63 },
-  { id: "hosting", title: "Hosting / DevOps", subtitle: "Deploy config", icon: "▲", x: 75, y: 63 },
-  { id: "review", title: "Project Manager", subtitle: "Review & ship", icon: "✔", x: 50, y: 88 },
-];
-const NODE_BY_ID = Object.fromEntries(NODES.map((n) => [n.id, n])) as Record<NodeId, (typeof NODES)[number]>;
-
-const WIRES: { from: NodeId; to: NodeId }[] = [
-  { from: "plan", to: "coding" },
-  { from: "coding", to: "marketing" },
-  { from: "coding", to: "hosting" },
-  { from: "marketing", to: "review" },
-  { from: "hosting", to: "review" },
-];
-
-const SPEEDS = [
-  { id: "fast", label: "Fast", steps: 26, hint: "quick build, fewer verification steps" },
-  { id: "balanced", label: "Balanced", steps: 48, hint: "default depth" },
-  { id: "deep", label: "Deep", steps: 90, hint: "thorough, slower" },
-] as const;
-type SpeedId = (typeof SPEEDS)[number]["id"];
-
-function emptyStages(): Record<NodeId, StageState> {
-  return {
-    plan: { status: "pending", detail: "", model: "" },
-    coding: { status: "pending", detail: "", model: "" },
-    marketing: { status: "pending", detail: "", model: "" },
-    hosting: { status: "pending", detail: "", model: "" },
-    review: { status: "pending", detail: "", model: "" },
-  };
-}
+const KIND_META: Record<NodeKind, { label: string; icon: string; color: string }> = {
+  plan: { label: "Plan", icon: "◆", color: "var(--accent)" },
+  coding: { label: "Coding", icon: "⌘", color: "#6fb7ff" },
+  marketing: { label: "Marketing", icon: "✦", color: "#d7a6ff" },
+  hosting: { label: "Hosting", icon: "▲", color: "#5eead4" },
+  review: { label: "Review", icon: "✔", color: "var(--ok)" },
+  task: { label: "Task", icon: "●", color: "var(--warn)" },
+};
+const KINDS = Object.keys(KIND_META) as NodeKind[];
 
 const STATUS_COLOR: Record<StageStatus, { fg: string; bd: string; bg: string }> = {
-  pending: { fg: "var(--faint)", bd: "var(--border)", bg: "transparent" },
+  pending: { fg: "var(--faint)", bd: "var(--border)", bg: "var(--panel-2)" },
   running: { fg: "var(--accent)", bd: "rgba(139,157,255,0.55)", bg: "rgba(139,157,255,0.10)" },
   done: { fg: "var(--ok)", bd: "rgba(108,192,139,0.45)", bg: "rgba(108,192,139,0.10)" },
   failed: { fg: "var(--err)", bd: "rgba(224,108,117,0.45)", bg: "rgba(224,108,117,0.10)" },
   skipped: { fg: "var(--warn)", bd: "rgba(217,164,65,0.40)", bg: "rgba(217,164,65,0.08)" },
 };
-
 const STATUS_WORD: Record<StageStatus, string> = {
   pending: "queued",
   running: "running",
   done: "done",
   failed: "failed",
   skipped: "skipped",
+};
+
+const SPEEDS = [
+  { id: "fast", label: "Fast", steps: 26 },
+  { id: "balanced", label: "Balanced", steps: 48 },
+  { id: "deep", label: "Deep", steps: 90 },
+] as const;
+type SpeedId = (typeof SPEEDS)[number]["id"];
+
+const STORAGE_KEY = "nw.team.graph.v1";
+const MAX_NODES = 24;
+const MAX_EDGES = 64;
+function newId(kind: string): string {
+  return `${kind}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+}
+
+const DEFAULT_GRAPH: Graph = {
+  nodes: [
+    { id: "plan", kind: "plan", title: "Plan", prompt: "", model: "", x: 24, y: 17 },
+    {
+      id: "coding", kind: "coding", title: "Coding", model: "", x: 76, y: 17,
+      prompt: "Build the complete, runnable project in the workspace and verify it with real commands.",
+    },
+    {
+      id: "marketing", kind: "marketing", title: "Marketing", model: "", x: 24, y: 50,
+      prompt: "Write accurate launch copy, a README pitch and landing content.",
+    },
+    {
+      id: "hosting", kind: "hosting", title: "Hosting", model: "", x: 76, y: 50,
+      prompt: "Add deployment configuration that fits the detected stack.",
+    },
+    {
+      id: "review", kind: "review", title: "Review", model: "", x: 50, y: 82,
+      prompt: "Review the finished build and write TEAM_REPORT.md.",
+    },
+  ],
+  edges: [
+    { id: "plan->coding", from: "plan", to: "coding" },
+    { id: "coding->marketing", from: "coding", to: "marketing" },
+    { id: "coding->hosting", from: "coding", to: "hosting" },
+    { id: "marketing->review", from: "marketing", to: "review" },
+    { id: "hosting->review", from: "hosting", to: "review" },
+  ],
 };
 
 const VERB: Record<string, string> = {
@@ -115,43 +142,125 @@ const VERB: Record<string, string> = {
   finish_task: "Wrapping up",
 };
 
+// ---------------------------------------------------------------- helpers
+
 function shortRef(ref: string): string {
   if (!ref) return "auto";
   const parts = ref.split("/");
   return parts.length > 1 ? parts.slice(1).join("/") : ref;
 }
-
 function fmtMs(ms?: number): string {
   if (!ms || ms < 0) return "";
   const s = ms / 1000;
-  if (s < 60) return `${s.toFixed(1)}s`;
-  return `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
+  return s < 60 ? `${s.toFixed(1)}s` : `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
+}
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+function autoRole(kind: NodeKind): "lead" | "coding" | "marketing" | "hosting" {
+  if (kind === "plan" || kind === "review" || kind === "task") return "lead";
+  return kind;
+}
+function edgeId(from: string, to: string): string {
+  return `${from}->${to}`;
+}
+function emptyStates(graph: Graph): Record<string, NodeState> {
+  const out: Record<string, NodeState> = {};
+  for (const n of graph.nodes) {
+    out[n.id] = { status: "pending", detail: "", model: "" };
+  }
+  return out;
+}
+function titleFor(kind: NodeKind, nodes: GraphNode[]): string {
+  const base = KIND_META[kind].label;
+  const used = new Set(nodes.map((n) => n.title));
+  if (!used.has(base)) return base;
+  let i = 2;
+  while (used.has(`${base} ${i}`)) i += 1;
+  return `${base} ${i}`;
+}
+function sanitizeGraph(value: unknown): Graph | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as { nodes?: unknown; edges?: unknown };
+  if (!Array.isArray(raw.nodes) || !raw.nodes.length) return null;
+  const nodes: GraphNode[] = [];
+  const seen = new Set<string>();
+  for (const item of raw.nodes.slice(0, 24)) {
+    if (!item || typeof item !== "object") continue;
+    const n = item as Record<string, unknown>;
+    const id = String(n.id || "");
+    const kind = String(n.kind || "task") as NodeKind;
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(id) || seen.has(id) || !KINDS.includes(kind)) continue;
+    seen.add(id);
+    nodes.push({
+      id,
+      kind,
+      title: String(n.title || KIND_META[kind].label).slice(0, 80),
+      prompt: String(n.prompt || "").slice(0, 4000),
+      model: String(n.model || "").slice(0, 200),
+      x: clamp(Number(n.x) || 50, 4, 96),
+      y: clamp(Number(n.y) || 50, 4, 96),
+    });
+  }
+  if (!nodes.length) return null;
+  const edges: GraphEdge[] = [];
+  const pairs = new Set<string>();
+  if (Array.isArray(raw.edges)) {
+    for (const item of raw.edges.slice(0, 64)) {
+      if (!item || typeof item !== "object") continue;
+      const e = item as Record<string, unknown>;
+      const from = String(e.from || "");
+      const to = String(e.to || "");
+      const id = edgeId(from, to);
+      if (!seen.has(from) || !seen.has(to) || from === to || pairs.has(id)) continue;
+      pairs.add(id);
+      edges.push({ id, from, to });
+    }
+  }
+  return { nodes, edges };
+}
+function loadGraph(): Graph {
+  try {
+    const saved = sanitizeGraph(JSON.parse(localStorage.getItem(STORAGE_KEY) || "null"));
+    if (saved) return saved;
+  } catch {
+    /* ignore corrupt local storage */
+  }
+  return {
+    nodes: DEFAULT_GRAPH.nodes.map((n) => ({ ...n })),
+    edges: DEFAULT_GRAPH.edges.map((e) => ({ ...e })),
+  };
 }
 
+// ---------------------------------------------------------------- page
+
 export default function Team() {
+  const [graph, setGraph] = useState<Graph>(loadGraph);
+  const [states, setStates] = useState<Record<string, NodeState>>(() => emptyStates(graph));
   const [meta, setMeta] = useState<TeamMeta | null>(null);
-  const [selected, setSelected] = useState<Record<string, string>>({});
   const [folders, setFolders] = useState<Folder[]>([]);
-  const [tasks, setTasks] = useState<TaskRow[]>([]);
-  const [prompt, setPrompt] = useState("");
   const [ws, setWs] = useState(getWorkspace());
+  const [prompt, setPrompt] = useState("");
+  const [speed, setSpeed] = useState<SpeedId>("fast");
   const [running, setRunning] = useState(false);
-  const [stages, setStages] = useState<Record<NodeId, StageState>>(emptyStages);
-  const [nodeLog, setNodeLog] = useState<Record<string, string[]>>({});
-  const [nodeFiles, setNodeFiles] = useState<Record<string, string[]>>({});
-  const [live, setLive] = useState<string[]>([]);
-  const [inspector, setInspector] = useState<NodeId | null>(null);
-  const [planSteps, setPlanSteps] = useState<{ step: string; status: string }[]>([]);
-  const [project, setProject] = useState<{ name: string; summary: string; stack: string[] } | null>(null);
-  const [files, setFiles] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [linkFrom, setLinkFrom] = useState<string | null>(null);
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const [log, setLog] = useState<LogLine[]>([]);
+  const [filter, setFilter] = useState<string>("all");
   const [summary, setSummary] = useState("");
   const [err, setErr] = useState("");
-  const [savedMsg, setSavedMsg] = useState("");
-  const [newFolder, setNewFolder] = useState("");
-  const [speed, setSpeed] = useState<SpeedId>("fast");
+
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ id: string; dx: number; dy: number } | null>(null);
+  const connectRef = useRef<string | null>(null);
+  const [connectPos, setConnectPos] = useState<{ x: number; y: number } | null>(null);
+  const runningNodeRef = useRef<string | null>(null);
+  const codingRef = useRef<string | null>(null);
   const esRef = useRef<EventSource | null>(null);
   const taskRef = useRef<number | null>(null);
-  const runningNodeRef = useRef<NodeId | null>(null);
+  const logRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     load();
@@ -159,17 +268,44 @@ export default function Team() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(graph));
+    } catch {
+      /* storage may be unavailable */
+    }
+    setStates((prev) => {
+      const next: Record<string, NodeState> = {};
+      for (const n of graph.nodes) {
+        next[n.id] = prev[n.id] || { status: "pending", detail: "", model: "" };
+      }
+      return next;
+    });
+  }, [graph]);
+
+  useEffect(() => {
+    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+  }, [log]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("blur", close);
+    };
+  }, [menu]);
+
   async function load() {
     try {
-      const [m, f, t] = await Promise.all([
+      const [m, f] = await Promise.all([
         api.get<TeamMeta>("/computer/team"),
         api.get<{ folders: Folder[] }>("/computer/folders"),
-        api.get<{ tasks: TaskRow[] }>("/computer/tasks"),
       ]);
       setMeta(m);
-      setSelected(m.selected || {});
       setFolders(f.folders || []);
-      setTasks(t.tasks || []);
       if (!getWorkspace()) {
         const first = (f.folders || []).find((x) => x.active);
         if (first) selectWorkspace(first.path);
@@ -184,150 +320,377 @@ export default function Team() {
     setWorkspace(path);
   }
 
-  async function saveRole(role: string, ref: string) {
-    const next = { ...selected, [role]: ref };
-    setSelected(next);
+  async function addFolder() {
+    const path = window.prompt("Folder the team may build in (absolute path):");
+    if (!path || !path.trim()) return;
     try {
-      const payload = await api.post<TeamMeta>("/computer/team", { models: next });
-      setMeta(payload);
-      setSelected(payload.selected || next);
-      setSavedMsg("saved");
-      window.setTimeout(() => setSavedMsg(""), 1400);
+      await api.post("/computer/folders", { path: path.trim() });
+      await load();
+      selectWorkspace(path.trim());
     } catch (e) {
       setErr(String(e));
     }
   }
 
-  function resolveNode(p: Record<string, unknown>): NodeId {
-    const raw = String(p.node || "");
-    if (raw in NODE_BY_ID) return raw as NodeId;
-    const st = String(p.stage || "");
-    if (st === "lead") {
-      return String(p.detail || "").toLowerCase().includes("review") ? "review" : "plan";
-    }
-    if (st in NODE_BY_ID) return st as NodeId;
-    return runningNodeRef.current || "coding";
+  // ------------------------------------------------ graph mutation
+
+  function updateNode(id: string, patch: Partial<GraphNode>) {
+    setGraph((g) => ({
+      ...g,
+      nodes: g.nodes.map((n) => (n.id === id ? { ...n, ...patch } : n)),
+    }));
   }
 
-  function push(line: string, node?: NodeId) {
-    const n: NodeId = node || runningNodeRef.current || "plan";
-    setNodeLog((prev) => ({ ...prev, [n]: [...(prev[n] || []).slice(-249), line] }));
-    setLive((prev) => [...prev.slice(-599), line]);
+  function addNode(kind: NodeKind, at: { x: number; y: number }) {
+    if (running) return;
+    if (graph.nodes.length >= MAX_NODES) {
+      setErr(`A graph holds at most ${MAX_NODES} nodes.`);
+      return;
+    }
+    const id = newId(kind);
+    const title = titleFor(kind, graph.nodes);
+    const node: GraphNode = {
+      id,
+      kind,
+      title,
+      prompt: "",
+      model: "",
+      x: at.x,
+      y: at.y,
+    };
+    const from = selected && graph.nodes.some((n) => n.id === selected) ? selected : null;
+    setGraph((g) => ({
+      nodes: [...g.nodes, node],
+      edges: from
+        ? [...g.edges, { id: edgeId(from, id), from, to: id }]
+        : g.edges,
+    }));
+    setStates((s) => ({ ...s, [id]: { status: "pending", detail: "", model: "" } }));
+    setSelected(id);
+    setEditing(id);
+    pushLog(id, `node added${from ? `, connected from ${graph.nodes.find((n) => n.id === from)?.title || from}` : " as a starting node"}`);
   }
+
+  function addEdge(from: string, to: string) {
+    if (running || from === to) return;
+    if (graph.edges.length >= MAX_EDGES) {
+      setErr(`A graph holds at most ${MAX_EDGES} connections.`);
+      return;
+    }
+    setGraph((g) => {
+      if (g.edges.some((e) => e.from === from && e.to === to)) return g;
+      return { ...g, edges: [...g.edges, { id: edgeId(from, to), from, to }] };
+    });
+  }
+
+  function deleteNode(id: string) {
+    if (running) return;
+    const node = graph.nodes.find((n) => n.id === id);
+    setGraph((g) => ({
+      nodes: g.nodes.filter((n) => n.id !== id),
+      edges: g.edges.filter((e) => e.from !== id && e.to !== id),
+    }));
+    setStates((s) => {
+      const next = { ...s };
+      delete next[id];
+      return next;
+    });
+    if (selected === id) setSelected(null);
+    if (editing === id) setEditing(null);
+    if (filter === id) setFilter("all");
+    pushLog("output", `deleted node ${node?.title || id}`);
+  }
+
+  function deleteEdge(id: string) {
+    if (running) return;
+    setGraph((g) => ({ ...g, edges: g.edges.filter((e) => e.id !== id) }));
+  }
+
+  function duplicateNode(id: string) {
+    if (running) return;
+    if (graph.nodes.length >= MAX_NODES) {
+      setErr(`A graph holds at most ${MAX_NODES} nodes.`);
+      return;
+    }
+    const source = graph.nodes.find((n) => n.id === id);
+    if (!source) return;
+    const cloneId = newId(source.kind);
+    const title = titleFor(source.kind, graph.nodes);
+    const node: GraphNode = {
+      ...source,
+      id: cloneId,
+      title,
+      x: clamp(source.x + 6, 4, 96),
+      y: clamp(source.y + 6, 4, 96),
+    };
+    setGraph((g) => ({ ...g, nodes: [...g.nodes, node] }));
+    setStates((s) => ({ ...s, [cloneId]: { status: "pending", detail: "", model: "" } }));
+    setSelected(cloneId);
+    setEditing(cloneId);
+    pushLog(cloneId, `duplicated ${source.title}`);
+  }
+
+  function resetGraph() {
+    if (running) return;
+    setGraph({
+      nodes: DEFAULT_GRAPH.nodes.map((n) => ({ ...n })),
+      edges: DEFAULT_GRAPH.edges.map((e) => ({ ...e })),
+    });
+    setStates(emptyStates(DEFAULT_GRAPH));
+    setSelected(null);
+    setEditing(null);
+    setFilter("all");
+    pushLog("output", "restored the default pipeline");
+  }
+
+  function clearGraph() {
+    if (running) return;
+    setGraph({ nodes: [], edges: [] });
+    setStates({});
+    setSelected(null);
+    setEditing(null);
+    setFilter("all");
+    pushLog("output", "canvas cleared");
+  }
+
+  // ------------------------------------------------ pointer / menu
+
+  function canvasPoint(clientX: number, clientY: number) {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 50, y: 50 };
+    const mx = (110 / rect.width) * 100;
+    const my = (70 / rect.height) * 100;
+    return {
+      x: clamp(((clientX - rect.left) / rect.width) * 100, mx, 100 - mx),
+      y: clamp(((clientY - rect.top) / rect.height) * 100, my, 100 - my),
+    };
+  }
+
+  function openCanvasMenu(e: RMouseEvent<HTMLDivElement>) {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({
+      x: Math.min(e.clientX, window.innerWidth - 230),
+      y: Math.min(e.clientY, window.innerHeight - 300),
+      at: canvasPoint(e.clientX, e.clientY),
+    });
+  }
+
+  function openNodeMenu(e: RMouseEvent, id: string) {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({
+      x: Math.min(e.clientX, window.innerWidth - 230),
+      y: Math.min(e.clientY, window.innerHeight - 260),
+      nodeId: id,
+    });
+  }
+
+  function openEdgeMenu(e: RMouseEvent<SVGPathElement>, id: string) {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({
+      x: Math.min(e.clientX, window.innerWidth - 230),
+      y: Math.min(e.clientY, window.innerHeight - 140),
+      edgeId: id,
+    });
+  }
+
+  function startDrag(e: RPointerEvent<HTMLDivElement>, node: GraphNode) {
+    if (editing === node.id) return;
+    e.stopPropagation();
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const px = rect.left + (node.x / 100) * rect.width;
+    const py = rect.top + (node.y / 100) * rect.height;
+    dragRef.current = { id: node.id, dx: e.clientX - px, dy: e.clientY - py };
+    canvasRef.current?.setPointerCapture(e.pointerId);
+    setSelected(node.id);
+    setMenu(null);
+  }
+
+  function startConnect(e: RPointerEvent<HTMLDivElement>, node: GraphNode) {
+    e.stopPropagation();
+    e.preventDefault();
+    if (running) return;
+    connectRef.current = node.id;
+    const p = canvasPoint(e.clientX, e.clientY);
+    setConnectPos({ x: p.x, y: p.y });
+    canvasRef.current?.setPointerCapture(e.pointerId);
+    setMenu(null);
+  }
+
+  function onCanvasPointerMove(e: RPointerEvent<HTMLDivElement>) {
+    if (dragRef.current) {
+      const node = graph.nodes.find((n) => n.id === dragRef.current?.id);
+      if (!node) return;
+      const rect = canvasRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const mx = (110 / rect.width) * 100;
+      const my = (70 / rect.height) * 100;
+      const x = clamp(((e.clientX - dragRef.current.dx - rect.left) / rect.width) * 100, mx, 100 - mx);
+      const y = clamp(((e.clientY - dragRef.current.dy - rect.top) / rect.height) * 100, my, 100 - my);
+      updateNode(node.id, { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 });
+    } else if (connectRef.current) {
+      setConnectPos(canvasPoint(e.clientX, e.clientY));
+    }
+  }
+
+  function onCanvasPointerUp(e: RPointerEvent<HTMLDivElement>) {
+    if (connectRef.current) {
+      const target = (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)
+        ?.closest("[data-node-id]") as HTMLElement | null;
+      const to = target?.dataset.nodeId;
+      if (to && to !== connectRef.current) {
+        addEdge(connectRef.current, to);
+        pushLog("output", `connected ${connectRef.current} → ${to}`);
+      }
+    }
+    dragRef.current = null;
+    connectRef.current = null;
+    setConnectPos(null);
+  }
+
+  // ------------------------------------------------ run
+
+  function pushLog(node: string, text: string) {
+    setLog((prev) => [...prev.slice(-799), { node, text }]);
+  }
+
+  function nodeTitle(id: string): string {
+    return graph.nodes.find((n) => n.id === id)?.title || id;
+  }
+
+  const speedSteps = SPEEDS.find((s) => s.id === speed)?.steps ?? 48;
+  const planPrompt = useMemo(() => {
+    const plan = graph.nodes.find((n) => n.kind === "plan");
+    if (plan) return plan.prompt.trim();   // the Plan node is the project brief
+    const roots = graph.nodes.filter(
+      (n) => !graph.edges.some((e) => e.to === n.id) && n.prompt.trim()
+    );
+    return roots[0]?.prompt.trim() || "";
+  }, [graph]);
 
   async function start() {
-    if (!prompt.trim() || !ws) return;
     setErr("");
+    if (!ws) {
+      setErr("Choose or authorize a workspace first.");
+      return;
+    }
+    if (planPrompt.length < 3) {
+      setErr("Write the project brief in the Plan node (double-click it).");
+      setEditing(graph.nodes.find((n) => n.kind === "plan")?.id || null);
+      return;
+    }
+    setLog([]);
     setSummary("");
-    setLive([]);
-    setFiles([]);
-    setPlanSteps([]);
-    setProject(null);
-    setNodeLog({});
-    setNodeFiles({});
-    setInspector(null);
-    setStages(emptyStages());
-    runningNodeRef.current = null;
+    setFilter("all");
     setRunning(true);
-    const maxSteps = SPEEDS.find((s) => s.id === speed)?.steps ?? 48;
+    runningNodeRef.current = null;
+    codingRef.current = null;
+    setStates(emptyStates(graph));
+    const payload = {
+      nodes: graph.nodes.map((n) => ({
+        id: n.id, kind: n.kind, title: n.title,
+        prompt: n.prompt, model: n.model,
+      })),
+      edges: graph.edges.map((e) => ({ from: e.from, to: e.to })),
+    };
     try {
       const res = await api.post<{ task_id: number; progress_session: string }>(
         "/computer/team/start",
-        { prompt, workspace: ws, max_steps: maxSteps, models: selected }
+        {
+          prompt: planPrompt,
+          workspace: ws,
+          max_steps: speedSteps,
+          models: {},
+          graph: payload,
+        }
       );
       taskRef.current = res.task_id;
-      setInspector("plan");
+      pushLog("output", `run #${res.task_id} started · ${graph.nodes.length} nodes · ${speedSteps} steps`);
       const es = new EventSource(`/api/research/${res.progress_session}/events`);
       esRef.current = es;
       es.onmessage = (m) => {
         const msg = JSON.parse(m.data);
         const p = (msg.payload || {}) as Record<string, unknown>;
+        const nodeId = String(p.node || codingRef.current || runningNodeRef.current || "");
         if (msg.type === "team_stage") {
-          const node = resolveNode(p);
+          const id = String(p.node || "");
+          if (!id) return;
           const status = (p.status as StageStatus) || "pending";
-          if (status === "running") runningNodeRef.current = node;
-          if (status === "done" || status === "failed" || status === "skipped") {
-            if (runningNodeRef.current === node) runningNodeRef.current = null;
+          const kind = String(p.kind || p.stage || "");
+          if (status === "running") {
+            runningNodeRef.current = id;
+            if (kind === "coding") codingRef.current = id;
           }
-          setStages((prev) => {
-            const cur = prev[node] || { status: "pending", detail: "", model: "" };
+          if (status === "done" || status === "failed" || status === "skipped") {
+            if (runningNodeRef.current === id) runningNodeRef.current = null;
+            if (codingRef.current === id) codingRef.current = null;
+          }
+          setStates((prev) => {
+            const cur = prev[id] || { status: "pending", detail: "", model: "" };
             return {
               ...prev,
-              [node]: {
+              [id]: {
                 status,
                 detail: String(p.detail || cur.detail || ""),
                 model: String(p.model || cur.model || ""),
-                elapsedMs:
-                  typeof p.elapsed_ms === "number" ? (p.elapsed_ms as number) : cur.elapsedMs,
+                elapsedMs: typeof p.elapsed_ms === "number" ? (p.elapsed_ms as number) : cur.elapsedMs,
               },
             };
           });
-          const label = String(p.label || NODE_BY_ID[node].title);
-          if (status === "running") push(`◆ ${label} · ${shortRef(String(p.model || ""))} working…`, node);
-          else if (status === "done") push(`✔ ${label} done${p.detail ? ` — ${p.detail}` : ""}`, node);
-          else if (status === "failed") push(`✖ ${label} failed${p.detail ? ` — ${p.detail}` : ""}`, node);
-          else if (status === "skipped") push(`· ${label} skipped${p.detail ? ` — ${p.detail}` : ""}`, node);
+          const label = String(p.label || nodeTitle(id));
+          if (status === "running") pushLog(id, `◆ ${label} · ${shortRef(String(p.model || ""))} working…`);
+          else if (status === "done") pushLog(id, `✔ ${label} done${p.detail ? ` — ${p.detail}` : ""}`);
+          else if (status === "failed") pushLog(id, `✖ ${label} failed${p.detail ? ` — ${p.detail}` : ""}`);
+          else if (status === "skipped") pushLog(id, `· ${label} skipped${p.detail ? ` — ${p.detail}` : ""}`);
         } else if (msg.type === "team_plan" && p.summary) {
-          setProject({
-            name: String(p.project_name || "project"),
-            summary: String(p.summary || ""),
-            stack: Array.isArray(p.stack) ? (p.stack as unknown[]).map(String) : [],
-          });
-          push(`◆ Plan: ${p.project_name || "project"} — ${p.summary}`, "plan");
-        } else if (msg.type === "plan_update" && Array.isArray(p.steps)) {
-          setPlanSteps(p.steps as { step: string; status: string }[]);
+          pushLog(nodeId || "output", `plan: ${p.project_name || "project"} — ${p.summary}`);
         } else if (msg.type === "team_files" && Array.isArray(p.files)) {
-          const node = resolveNode(p);
           const list = (p.files as unknown[]).map(String);
-          setFiles((prev) => Array.from(new Set([...prev, ...list])));
-          setNodeFiles((prev) => ({
-            ...prev,
-            [node]: Array.from(new Set([...(prev[node] || []), ...list])),
-          }));
-          push(`+ ${String(p.stage || node)}: ${list.join(", ")}`, node);
+          pushLog(nodeId || "output", `+ ${list.join(", ")}`);
         } else if (msg.type === "note" && p.text) {
-          push(`» ${String(p.text).trim()}`, resolveNode(p));
+          pushLog(nodeId || "output", `» ${String(p.text).trim()}`);
         } else if (msg.type === "tool" && p.tool) {
           const args = (p.args || {}) as Record<string, unknown>;
           const target = args.path ?? args.command ?? args.name ?? "";
-          push(`· ${VERB[String(p.tool)] || p.tool} ${String(target).slice(0, 80)}`.trim());
+          pushLog(nodeId || "output",
+            `· ${VERB[String(p.tool)] || p.tool} ${String(target).slice(0, 90)}`.trim());
         } else if (msg.type === "command" && p.command) {
-          const node = p.node ? resolveNode(p) : "coding";
-          push(
-            `$ ${p.command}${
-              p.exit_code !== undefined && p.exit_code !== null ? `   exit=${p.exit_code}` : ""
-            }`,
-            node
-          );
+          pushLog(nodeId || "output",
+            `$ ${p.command}${p.exit_code !== undefined && p.exit_code !== null ? `   exit=${p.exit_code}` : ""}`);
         } else if (msg.type === "stage_done" && p.status) {
-          push(`✔ coding stage: ${p.status}`, "coding");
+          pushLog(nodeId || "output", `✔ coding stage: ${p.status}`);
         } else if (msg.type === "warning" && p.message) {
-          push(`⚠ ${String(p.message)}`, resolveNode(p));
+          pushLog(nodeId || "output", `⚠ ${String(p.message)}`);
         } else if (msg.type === "error" && p.message) {
-          push(`[ERROR] ${String(p.message)}`, resolveNode(p));
+          pushLog(nodeId || "output", `[ERROR] ${String(p.message)}`);
         } else if (msg.type === "done") {
-          if (p.summary) setSummary(String(p.summary));
-          if (p.status === "failed") push(`■ failed: ${p.error || p.summary || ""}`, "review");
-          else push(`■ ${p.status}`, "review");
+          if (p.summary) {
+            setSummary(String(p.summary));
+            pushLog("output", String(p.summary));
+          }
+          pushLog("output", `■ run ${p.status}`);
           es.close();
           esRef.current = null;
           runningNodeRef.current = null;
+          codingRef.current = null;
           setRunning(false);
-          api.get<{ tasks: TaskRow[] }>("/computer/tasks")
-            .then((r) => setTasks(r.tasks))
-            .catch(() => {});
         }
       };
       es.onerror = () => {
-        // Streams can drop after the run completes; the task list still has
-        // the real result, so never fake success here.
         es.close();
         esRef.current = null;
+        runningNodeRef.current = null;
+        codingRef.current = null;
         setRunning(false);
+        pushLog("output", "⚠ live stream closed");
       };
     } catch (e) {
       setErr(String(e));
       setRunning(false);
+      pushLog("output", `[ERROR] ${String(e)}`);
     }
   }
 
@@ -335,6 +698,8 @@ export default function Team() {
     const id = taskRef.current;
     esRef.current?.close();
     esRef.current = null;
+    runningNodeRef.current = null;
+    codingRef.current = null;
     setRunning(false);
     if (id) {
       try {
@@ -342,23 +707,11 @@ export default function Team() {
       } catch {
         /* task may already be finished */
       }
-      push("■ stop requested");
-      api.get<{ tasks: TaskRow[] }>("/computer/tasks")
-        .then((r) => setTasks(r.tasks))
-        .catch(() => {});
+      pushLog("output", "■ stop requested");
     }
   }
 
-  async function addFolder() {
-    if (!newFolder.trim()) return;
-    try {
-      await api.post("/computer/folders", { path: newFolder });
-      setNewFolder("");
-      await load();
-    } catch (e) {
-      setErr(String(e));
-    }
-  }
+  // ------------------------------------------------ derived
 
   const grouped = useMemo(() => {
     const map = new Map<string, TeamModel[]>();
@@ -370,487 +723,459 @@ export default function Team() {
     return Array.from(map.entries());
   }, [meta]);
 
+  const doneCount = graph.nodes.filter((n) => states[n.id]?.status === "done").length;
+  const failed = graph.nodes.some((n) => states[n.id]?.status === "failed");
   const activeFolders = folders.filter((f) => f.active);
-  const teamBuilds = tasks.filter((t) => t.prompt.startsWith("[team]"));
+  const logs = filter === "all" ? log : log.filter((l) => l.node === filter);
+  const selectedNode = graph.nodes.find((n) => n.id === selected) || null;
 
-  const roles = meta?.roles || [
-    { id: "lead", label: "Project Manager", description: "Plans the build and reviews the result" },
-    { id: "coding", label: "Coding", description: "Builds and verifies the project" },
-    { id: "marketing", label: "Marketing", description: "Writes launch copy and landing assets" },
-    { id: "hosting", label: "Hosting / DevOps", description: "Adds deployment configuration" },
-  ];
+  const wires = graph.edges.map((e) => {
+    const a = graph.nodes.find((n) => n.id === e.from);
+    const b = graph.nodes.find((n) => n.id === e.to);
+    return a && b ? { edge: e, a, b } : null;
+  }).filter(Boolean) as { edge: GraphEdge; a: GraphNode; b: GraphNode }[];
 
-  const activeNode = inspector ? NODE_BY_ID[inspector] : null;
-  const activeStage = inspector ? stages[inspector] : null;
-  const activeColor = activeStage ? STATUS_COLOR[activeStage.status] : STATUS_COLOR.pending;
-  const logs = inspector ? nodeLog[inspector] || [] : live;
-  const inspFiles = inspector ? nodeFiles[inspector] || [] : files;
-  const doneCount = (Object.keys(stages) as NodeId[]).filter(
-    (n) => stages[n].status === "done"
-  ).length;
+  // ------------------------------------------------ render
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-end gap-3">
-        <div>
-          <h1 className="text-2xl font-bold" style={{ color: "var(--text)" }}>
-            Project team
-          </h1>
-          <p className="mt-1 max-w-3xl text-sm" style={{ color: "var(--muted)" }}>
-            A visual build graph: the project manager plans, the coding model builds,
-            marketing and hosting run in parallel, then the manager reviews and ships.
+    <div className="flex h-[calc(100vh-52px)] min-h-[540px] flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="mr-auto">
+          <h1 className="text-xl font-bold" style={{ color: "var(--text)" }}>Project graph</h1>
+          <p className="text-xs" style={{ color: "var(--faint)" }}>
+            Right-click the canvas to add node · right-click a node to delete · double-click to edit its prompt
           </p>
         </div>
-        <div className="ml-auto flex items-center gap-3 text-xs">
-          <span style={{ color: savedMsg ? "var(--ok)" : "var(--faint)" }}>
-            {savedMsg || (meta ? `${meta.models.length} models available` : "")}
-          </span>
-          <span
-            className="rounded-full border px-2.5 py-1 font-mono"
-            style={{
-              color: running ? "var(--accent)" : doneCount === 5 ? "var(--ok)" : "var(--faint)",
-              borderColor: running
-                ? "rgba(139,157,255,0.4)"
-                : doneCount === 5
-                  ? "rgba(108,192,139,0.4)"
-                  : "var(--border)",
-            }}
-          >
-            {running ? "run in progress" : doneCount === 5 ? "run complete" : `${doneCount}/5 nodes done`}
-          </span>
+        <select
+          value={ws}
+          onChange={(e) => selectWorkspace(e.target.value)}
+          className="input max-w-[200px] text-xs"
+          disabled={running}
+        >
+          <option value="">— workspace —</option>
+          {activeFolders.map((f) => (
+            <option key={f.path} value={f.path}>{f.path}</option>
+          ))}
+          {ws && !activeFolders.some((f) => f.path === ws) && <option value={ws}>{ws}</option>}
+        </select>
+        <button className="btn text-xs" onClick={addFolder} disabled={running}>+ Folder</button>
+        <div className="flex overflow-hidden rounded-lg border" style={{ borderColor: "var(--border-strong)" }}>
+          {SPEEDS.map((s) => (
+            <button
+              key={s.id}
+              onClick={() => setSpeed(s.id)}
+              disabled={running}
+              className="px-2.5 py-1.5 text-[11px]"
+              style={{
+                background: speed === s.id ? "var(--accent-soft)" : "transparent",
+                color: speed === s.id ? "var(--accent)" : "var(--muted)",
+                borderRight: "1px solid var(--border)",
+              }}
+            >
+              <span className="font-semibold">{s.label}</span>
+              <span className="ml-1 opacity-70">{s.steps}</span>
+            </button>
+          ))}
         </div>
+        {running ? (
+          <button className="btn text-xs" onClick={stop}>⏹ Stop</button>
+        ) : (
+          <button
+            className="btn btn-primary text-xs"
+            onClick={start}
+            disabled={graph.nodes.length === 0 || !ws || planPrompt.length < 3}
+            title={planPrompt.length < 3 ? "Write the project brief in the Plan node" : undefined}
+          >
+            ▶ Run graph
+          </button>
+        )}
+        <span className="rounded-full border px-2 py-1 text-[10px] font-mono"
+          style={{
+            color: failed ? "var(--err)" : running ? "var(--accent)" : doneCount === graph.nodes.length && doneCount > 0 ? "var(--ok)" : "var(--faint)",
+            borderColor: "var(--border)",
+          }}>
+          {running ? "running" : `${doneCount}/${graph.nodes.length} done`}
+        </span>
       </div>
 
-      <Card title="Project brief & controls">
-        <div className="flex flex-wrap gap-2">
-          {activeFolders.slice(0, 6).map((f) => (
-            <div
-              key={f.path}
-              className="flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs"
-              style={{ borderColor: "rgba(139,157,255,0.25)", background: "rgba(139,157,255,0.05)" }}
-            >
-              <span className="font-mono" style={{ color: "var(--accent)" }}>{f.path}</span>
-              <button
-                onClick={() => api.del(`/computer/folders?path=${encodeURIComponent(f.path)}`).then(load)}
-                style={{ color: "var(--err)" }}
-              >
-                revoke
-              </button>
-            </div>
-          ))}
-          {activeFolders.length > 6 && (
-            <span className="self-center text-xs" style={{ color: "var(--faint)" }}>
-              +{activeFolders.length - 6} more (manage in Coding agent)
-            </span>
-          )}
-          {activeFolders.length === 0 && (
-            <span className="text-xs" style={{ color: "var(--muted)" }}>
-              Authorize a folder the team may build in.
-            </span>
-          )}
-        </div>
-        <div className="mt-2 flex gap-2">
-          <input
-            value={newFolder}
-            onChange={(e) => setNewFolder(e.target.value)}
-            placeholder="/home/user/Projects/my-app"
-            className="input flex-1 font-mono text-sm"
-          />
-          <button onClick={addFolder} className="btn text-xs">
-            + Authorize folder
-          </button>
-        </div>
+      {err && <div className="panel p-2 text-xs" style={{ color: "var(--err)" }}>{err}</div>}
 
-        <textarea
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
-          rows={3}
-          placeholder={'e.g. "Build a polished landing page with a waitlist form, then prepare launch copy and Netlify deployment config"'}
-          className="input mt-3 w-full resize-none text-sm"
-        />
-
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <select
-            value={ws}
-            onChange={(e) => selectWorkspace(e.target.value)}
-            className="input min-w-0 flex-1 text-sm"
-          >
-            <option value="">— workspace —</option>
-            {folders.filter((f) => f.active).map((f) => (
-              <option key={f.path} value={f.path}>{f.path}</option>
-            ))}
-            {ws && !folders.some((f) => f.active && f.path === ws) && (
-              <option value={ws}>{ws}</option>
-            )}
-          </select>
-
+      <div
+        className="relative min-h-[260px] flex-1 rounded-xl border"
+        style={{
+          borderColor: "var(--border)",
+          background: "var(--panel)",
+          overflow: editing ? "visible" : "hidden",
+          zIndex: editing ? 20 : undefined,
+        }}
+      >
+        <div className="absolute inset-0">
           <div
-            className="flex overflow-hidden rounded-lg border"
-            style={{ borderColor: "var(--border-strong)" }}
-            title="How many reasoning steps the coding model may take"
+            ref={canvasRef}
+            onContextMenu={openCanvasMenu}
+            onPointerMove={onCanvasPointerMove}
+            onPointerUp={onCanvasPointerUp}
+            onPointerDown={() => { setMenu(null); setLinkFrom(null); }}
+            className="team-grid relative h-full w-full touch-none"
+            style={{ background: "radial-gradient(circle at 50% 0%, rgba(139,157,255,0.06), transparent 55%)" }}
           >
-            {SPEEDS.map((s) => (
-              <button
-                key={s.id}
-                onClick={() => setSpeed(s.id)}
-                className="px-3 py-1.5 text-xs transition"
-                style={{
-                  background: speed === s.id ? "var(--accent-soft)" : "transparent",
-                  color: speed === s.id ? "var(--accent)" : "var(--muted)",
-                  borderRight: "1px solid var(--border)",
-                }}
-                title={s.hint}
-              >
-                <span className="font-semibold">{s.label}</span>
-                <span className="ml-1 text-[10px] opacity-70">{s.steps}</span>
-              </button>
-            ))}
-          </div>
-
-          <button disabled={!running} onClick={stop} className="btn text-sm">
-            ⏹ Stop
-          </button>
-          <button
-            disabled={running || !prompt.trim() || !ws || (meta?.models.length || 0) === 0}
-            onClick={start}
-            className="btn btn-primary text-sm"
-          >
-            ▶ Build with team
-          </button>
-        </div>
-        {err && <div className="mt-2 text-sm" style={{ color: "var(--err)" }}>{err}</div>}
-      </Card>
-
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <div
-          className="overflow-hidden rounded-xl border"
-          style={{ borderColor: "var(--border)", background: "var(--panel)" }}
-        >
-          <div
-            className="flex flex-wrap items-center gap-2 border-b px-3 py-2"
-            style={{ borderColor: "var(--border)" }}
-          >
-            <span className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
-              Blueprint
-            </span>
-            <span className="text-[11px]" style={{ color: "var(--faint)" }}>
-              {project ? project.name : "plan → build → launch → ship"}
-            </span>
-            <div className="ml-auto flex items-center gap-3 text-[10px]" style={{ color: "var(--faint)" }}>
-              {(["running", "done", "failed", "skipped"] as StageStatus[]).map((s) => (
-                <span key={s} className="flex items-center gap-1">
-                  <span className="h-1.5 w-1.5 rounded-full" style={{ background: STATUS_COLOR[s].fg }} />
-                  {STATUS_WORD[s]}
-                </span>
-              ))}
-            </div>
-          </div>
-          <div className="overflow-x-auto">
-            <div
-              className="team-grid relative h-[600px] min-w-[660px]"
-              style={{ background: "radial-gradient(circle at 50% 0%, rgba(139,157,255,0.06), transparent 60%)" }}
+            <svg
+              className="absolute inset-0 h-full w-full"
+              viewBox="0 0 1000 1000"
+              preserveAspectRatio="none"
+              style={{ pointerEvents: "none" }}
             >
-              <svg
-                className="pointer-events-none absolute inset-0 h-full w-full"
-                viewBox="0 0 1000 700"
-                preserveAspectRatio="none"
-                aria-hidden="true"
-              >
-                {WIRES.map(({ from, to }) => {
-                  const a = NODE_BY_ID[from];
-                  const b = NODE_BY_ID[to];
-                  const sx = a.x * 10;
-                  const sy = a.y * 7 + 52;
-                  const tx = b.x * 10;
-                  const ty = b.y * 7 - 52;
-                  const mid = (sy + ty) / 2;
-                  const d = `M ${sx} ${sy} C ${sx} ${mid}, ${tx} ${mid}, ${tx} ${ty}`;
-                  const src = stages[from].status;
-                  const dst = stages[to].status;
-                  const color = STATUS_COLOR[dst].fg;
-                  const flowing = src === "running" || dst === "running";
-                  return (
-                    <g key={`${from}-${to}`}>
-                      <path
-                        d={d}
-                        fill="none"
-                        stroke={color}
-                        strokeWidth={flowing ? 6 : 4}
-                        strokeOpacity={flowing ? 0.16 : 0.08}
-                        vectorEffect="non-scaling-stroke"
-                      />
-                      <path
-                        d={d}
-                        fill="none"
-                        stroke={color}
-                        strokeWidth={2}
-                        strokeOpacity={dst === "pending" ? 0.35 : 0.8}
-                        strokeDasharray={flowing ? "7 7" : undefined}
-                        className={flowing ? "team-wire-flow" : undefined}
-                        vectorEffect="non-scaling-stroke"
-                      />
-                      <circle cx={tx} cy={ty} r={3} fill={color} opacity={dst === "pending" ? 0.4 : 0.9} />
-                    </g>
-                  );
-                })}
-              </svg>
-
-              {NODES.map((n) => {
-                const st = stages[n.id];
-                const c = STATUS_COLOR[st.status];
-                const isSel = inspector === n.id;
+              {wires.map(({ edge, a, b }) => {
+                const sx = a.x * 10;
+                const sy = a.y * 10;
+                const tx = b.x * 10;
+                const ty = b.y * 10;
+                const mid = (sy + ty) / 2;
+                const d = `M ${sx} ${sy} C ${sx} ${mid}, ${tx} ${mid}, ${tx} ${ty}`;
+                const src = states[a.id]?.status || "pending";
+                const dst = states[b.id]?.status || "pending";
+                const color = STATUS_COLOR[dst].fg;
+                const flowing = src === "running" || dst === "running";
                 return (
-                  <button
-                    key={n.id}
-                    onClick={() => setInspector(n.id)}
-                    className={`absolute w-[184px] -translate-x-1/2 -translate-y-1/2 rounded-xl border px-3 py-2.5 text-left transition ${
-                      st.status === "running" ? "team-node-running" : ""
-                    }`}
-                    style={{
-                      left: `${n.x}%`,
-                      top: `${n.y}%`,
-                      background: st.status === "pending" ? "var(--panel-2)" : c.bg,
-                      borderColor: c.bd,
-                      boxShadow: isSel ? `0 0 0 2px ${c.fg}` : "0 6px 20px rgba(0,0,0,0.35)",
-                    }}
-                  >
-                    <div className="flex items-center gap-2">
-                      <span
-                        className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-[12px]"
-                        style={{ background: c.bg, color: c.fg, border: `1px solid ${c.bd}` }}
-                      >
-                        {n.icon}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-[12px] font-semibold" style={{ color: "var(--text)" }}>
-                          {n.title}
-                        </div>
-                        <div className="truncate text-[10px]" style={{ color: "var(--faint)" }}>
-                          {n.subtitle}
-                        </div>
-                      </div>
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ background: c.fg, boxShadow: st.status === "running" ? `0 0 8px ${c.fg}` : undefined }}
-                      />
-                    </div>
-                    <div className="mt-1.5 flex items-center gap-1 text-[10px] font-mono" style={{ color: "var(--muted)" }}>
-                      <span className="truncate">{st.model ? shortRef(st.model) : "auto"}</span>
-                      <span className="ml-auto shrink-0" style={{ color: c.fg }}>
-                        {st.elapsedMs ? fmtMs(st.elapsedMs) : STATUS_WORD[st.status]}
-                      </span>
-                    </div>
-                    <div className="mt-1 line-clamp-2 text-[10px] leading-snug" style={{ color: c.fg }}>
-                      {st.detail || STATUS_WORD[st.status]}
-                    </div>
-                  </button>
+                  <g key={edge.id}>
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke={color}
+                      strokeWidth={flowing ? 6 : 4}
+                      strokeOpacity={flowing ? 0.16 : 0.08}
+                      vectorEffect="non-scaling-stroke"
+                    />
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke={color}
+                      strokeWidth={2}
+                      strokeOpacity={dst === "pending" ? 0.35 : 0.8}
+                      strokeDasharray={flowing ? "7 7" : undefined}
+                      className={flowing ? "team-wire-flow" : undefined}
+                      vectorEffect="non-scaling-stroke"
+                    />
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke="transparent"
+                      strokeWidth={16}
+                      data-edge-id={edge.id}
+                      vectorEffect="non-scaling-stroke"
+                      style={{ pointerEvents: "stroke", cursor: "context-menu" }}
+                      onContextMenu={(ev) => openEdgeMenu(ev, edge.id)}
+                    />
+                  </g>
                 );
               })}
-            </div>
-          </div>
-        </div>
+              {connectRef.current && connectPos && (() => {
+                const a = graph.nodes.find((n) => n.id === connectRef.current);
+                if (!a) return null;
+                const sx = a.x * 10;
+                const sy = a.y * 10;
+                const tx = connectPos.x * 10;
+                const ty = connectPos.y * 10;
+                return (
+                  <path
+                    d={`M ${sx} ${sy} C ${sx} ${(sy + ty) / 2}, ${tx} ${(sy + ty) / 2}, ${tx} ${ty}`}
+                    fill="none"
+                    stroke="var(--accent)"
+                    strokeWidth={2}
+                    strokeDasharray="5 5"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                );
+              })()}
+            </svg>
 
-        <div className="space-y-5">
-          <Card
-            title={
-              activeNode
-                ? `${activeNode.title} · ${activeNode.subtitle}`
-                : "Node inspector"
-            }
-          >
-            {!activeNode || !activeStage ? (
-              <div className="text-sm" style={{ color: "var(--muted)" }}>
-                Click any node in the blueprint to inspect its live log, model and
-                artifacts. While a run is active the selected node streams here.
-              </div>
-            ) : (
-              <>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className="rounded-full border px-2 py-0.5 text-[11px] font-medium"
-                    style={{ color: activeColor.fg, borderColor: activeColor.bd, background: activeColor.bg }}
-                  >
-                    {STATUS_WORD[activeStage.status]}
-                  </span>
-                  <span className="font-mono text-[11px]" style={{ color: "var(--muted)" }}>
-                    {activeStage.model ? shortRef(activeStage.model) : "auto"}
-                  </span>
-                  {activeStage.elapsedMs ? (
-                    <span className="ml-auto text-[11px]" style={{ color: "var(--faint)" }}>
-                      {fmtMs(activeStage.elapsedMs)}
-                    </span>
-                  ) : null}
-                </div>
-                {activeStage.detail && (
-                  <div className="mt-2 text-xs" style={{ color: "var(--muted)" }}>
-                    {activeStage.detail}
-                  </div>
-                )}
+            {graph.nodes.map((n) => {
+              const st = states[n.id] || { status: "pending" as StageStatus, detail: "", model: "" };
+              const c = STATUS_COLOR[st.status];
+              const km = KIND_META[n.kind];
+              const isSel = selected === n.id;
+              const isEdit = editing === n.id;
+              return (
                 <div
-                  className="mt-3 h-64 overflow-y-auto rounded-lg border p-2 font-mono text-[11px] leading-relaxed"
-                  style={{ borderColor: "var(--border)", background: "rgba(0,0,0,0.25)" }}
+                  key={n.id}
+                  data-node-id={n.id}
+                  onPointerDown={(e) => startDrag(e, n)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (linkFrom && linkFrom !== n.id) {
+                      addEdge(linkFrom, n.id);
+                      pushLog("output", `connected ${nodeTitle(linkFrom)} → ${n.title}`);
+                      setLinkFrom(null);
+                      setMenu(null);
+                      return;
+                    }
+                    setSelected(n.id);
+                    setMenu(null);
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    if (!running) {
+                      setSelected(n.id);
+                      setEditing(n.id);
+                    }
+                  }}
+                  onContextMenu={(e) => openNodeMenu(e, n.id)}
+                  className={`absolute z-10 -translate-x-1/2 -translate-y-1/2 rounded-xl border text-left shadow-lg ${
+                    st.status === "running" ? "team-node-running" : ""
+                  }`}
+                  style={{
+                    left: `${n.x}%`,
+                    top: `${n.y}%`,
+                    width: isEdit ? 286 : 220,
+                    background: c.bg,
+                    borderColor: c.bd,
+                    boxShadow: isSel ? `0 0 0 2px ${c.fg}, 0 10px 28px rgba(0,0,0,0.45)` : "0 10px 28px rgba(0,0,0,0.45)",
+                    cursor: isEdit ? "default" : "grab",
+                  }}
                 >
-                  {logs.length === 0 && (
-                    <div style={{ color: "var(--faint)" }}>
-                      {running ? "waiting for this node…" : "no activity yet"}
+                  <div className="flex items-center gap-2 px-3 pt-2">
+                    <span
+                      className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-[12px]"
+                      style={{ background: "rgba(0,0,0,0.25)", color: km.color, border: `1px solid ${c.bd}` }}
+                    >
+                      {km.icon}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[12px] font-semibold" style={{ color: "var(--text)" }}>
+                        {n.title}
+                      </div>
+                      <div className="text-[9px] uppercase tracking-wider" style={{ color: km.color }}>
+                        {km.label}
+                      </div>
+                    </div>
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ background: c.fg, boxShadow: st.status === "running" ? `0 0 8px ${c.fg}` : undefined }}
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-1 px-3 pt-1 text-[10px] font-mono" style={{ color: "var(--muted)" }}>
+                    <span className="truncate">
+                      {n.model ? shortRef(n.model) : `auto · ${autoRole(n.kind)}`}
+                    </span>
+                    <span className="ml-auto shrink-0" style={{ color: c.fg }}>
+                      {st.elapsedMs ? fmtMs(st.elapsedMs) : STATUS_WORD[st.status]}
+                    </span>
+                  </div>
+
+                  {isEdit ? (
+                    <div className="space-y-1.5 px-3 pb-3 pt-2" onPointerDown={(e) => e.stopPropagation()}>
+                      <label className="block text-[9px] uppercase tracking-wider" style={{ color: "var(--faint)" }}>
+                        Title
+                        <input
+                          className="input mt-0.5 w-full text-xs"
+                          value={n.title}
+                          onChange={(e) => updateNode(n.id, { title: e.target.value })}
+                        />
+                      </label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <label className="block text-[9px] uppercase tracking-wider" style={{ color: "var(--faint)" }}>
+                          Type
+                          <select
+                            className="input mt-0.5 w-full text-[11px]"
+                            value={n.kind}
+                            onChange={(e) => updateNode(n.id, { kind: e.target.value as NodeKind })}
+                          >
+                            {KINDS.map((k) => <option key={k} value={k}>{KIND_META[k].label}</option>)}
+                          </select>
+                        </label>
+                        <label className="block text-[9px] uppercase tracking-wider" style={{ color: "var(--faint)" }}>
+                          Model
+                          <select
+                            className="input mt-0.5 w-full text-[11px]"
+                            value={n.model}
+                            onChange={(e) => updateNode(n.id, { model: e.target.value })}
+                          >
+                            <option value="">Auto · {autoRole(n.kind)}</option>
+                            {grouped.map(([provider, list]) => (
+                              <optgroup key={provider} label={provider}>
+                                {list.map((m) => (
+                                  <option key={m.ref} value={m.ref}>{m.label || m.model}</option>
+                                ))}
+                              </optgroup>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                      <label className="block text-[9px] uppercase tracking-wider" style={{ color: "var(--faint)" }}>
+                        Prompt
+                        <textarea
+                          className="input mt-0.5 w-full resize-none text-[11px]"
+                          rows={n.kind === "plan" ? 4 : 3}
+                          value={n.prompt}
+                          placeholder={n.kind === "plan"
+                            ? "Describe the project you want built…"
+                            : "Instructions for this node…"}
+                          onChange={(e) => updateNode(n.id, { prompt: e.target.value })}
+                        />
+                      </label>
+                      <div className="flex items-center gap-1.5 pt-0.5">
+                        <button className="btn btn-primary text-[11px]" onClick={() => setEditing(null)}>
+                          Done
+                        </button>
+                        <button className="btn text-[11px]" onClick={() => deleteNode(n.id)} disabled={running}>
+                          Delete
+                        </button>
+                        <span className="ml-auto text-[9px]" style={{ color: "var(--faint)" }}>
+                          saved automatically
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="px-3 pb-2 pt-1">
+                      <div
+                        className="line-clamp-1 text-[10px] leading-tight"
+                        style={{ color: st.status !== "pending" && st.detail ? c.fg : n.prompt.trim() ? "var(--muted)" : "var(--faint)" }}
+                      >
+                        {st.status !== "pending" && st.detail
+                          ? st.detail
+                          : n.prompt.trim() || "No prompt yet — double-click to edit."}
+                      </div>
                     </div>
                   )}
-                  {logs.map((l, i) => (
-                    <div key={i} className="slide-in whitespace-pre-wrap" style={{ color: "var(--muted)" }}>
-                      {l}
-                    </div>
-                  ))}
-                </div>
-                {inspFiles.length > 0 && (
-                  <div className="mt-3">
-                    <div className="mb-1 text-[10px] uppercase tracking-wider" style={{ color: "var(--faint)" }}>
-                      Artifacts
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      {inspFiles.map((f) => (
-                        <span
-                          key={f}
-                          className="rounded px-2 py-0.5 font-mono text-[10px]"
-                          style={{ background: "var(--panel-3)", color: "var(--text)" }}
-                        >
-                          {f}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {inspector === "review" && summary && (
-                  <div className="mt-3 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg border p-2 text-[11px]" style={{ borderColor: "var(--border)", background: "var(--panel-2)", color: "var(--muted)" }}>
-                    {summary}
-                  </div>
-                )}
-              </>
-            )}
-          </Card>
 
-          {project && (
-            <Card title="Plan">
-              <div className="text-sm font-semibold" style={{ color: "var(--text)" }}>{project.name}</div>
-              <div className="mt-1 text-xs" style={{ color: "var(--muted)" }}>{project.summary}</div>
-              {project.stack.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-1">
-                  {project.stack.map((s) => (
-                    <span key={s} className="rounded px-2 py-0.5 font-mono text-[10px]" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
-                      {s}
-                    </span>
-                  ))}
+                  {/* connection handles */}
+                  <div
+                    title="Drag to connect to another node"
+                    onPointerDown={(e) => startConnect(e, n)}
+                    onContextMenu={(e) => e.stopPropagation()}
+                    className="absolute -right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 cursor-crosshair rounded-full border-2 transition hover:scale-125"
+                    style={{ background: "var(--panel)", borderColor: km.color }}
+                  />
+                  <div
+                    className="absolute -left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 rounded-full border-2"
+                    style={{ background: "var(--panel)", borderColor: "var(--border-strong)" }}
+                  />
                 </div>
-              )}
-              {planSteps.length > 0 && (
-                <div className="mt-2 space-y-1">
-                  {planSteps.map((s, i) => (
-                    <div key={i} className="flex items-start gap-2 text-xs">
-                      <span
-                        style={{
-                          color:
-                            s.status === "completed"
-                              ? "var(--ok)"
-                              : s.status === "in_progress"
-                                ? "var(--accent)"
-                                : "var(--faint)",
-                        }}
-                      >
-                        {s.status === "completed" ? "✔" : s.status === "in_progress" ? "◉" : "○"}
-                      </span>
-                      <span
-                        style={{
-                          color: s.status === "completed" ? "var(--faint)" : "var(--muted)",
-                          textDecoration: s.status === "completed" ? "line-through" : undefined,
-                        }}
-                      >
-                        {s.step}
-                      </span>
-                    </div>
-                  ))}
+              );
+            })}
+
+            {graph.nodes.length === 0 && (
+              <div className="absolute inset-0 grid place-items-center">
+                <div className="text-center text-sm" style={{ color: "var(--faint)" }}>
+                  Right-click anywhere to add your first node.
                 </div>
-              )}
-            </Card>
-          )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      <Card title="Team roster — choose a model for each role">
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-          {roles.map((role) => {
-            const value = selected[role.id] || "";
+      {/* output dock */}
+      <div className="shrink-0 overflow-hidden rounded-xl border" style={{ borderColor: "var(--border)", background: "var(--panel)" }}>
+        <div className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5" style={{ borderColor: "var(--border)" }}>
+          <span className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
+            Output
+          </span>
+          <select
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            className="input py-1 text-[10px]"
+            style={{ maxWidth: 190 }}
+          >
+            <option value="all">All nodes</option>
+            {graph.nodes.map((n) => <option key={n.id} value={n.id}>{n.title}</option>)}
+            <option value="output">System</option>
+          </select>
+          <span className="ml-auto text-[10px]" style={{ color: "var(--faint)" }}>
+            {running ? "streaming…" : summary ? "finished" : `${log.length} lines`}
+          </span>
+          <button className="btn text-[10px]" onClick={() => setLog([])} disabled={running && log.length === 0}>
+            Clear
+          </button>
+        </div>
+        <div
+          ref={logRef}
+          className="h-[108px] overflow-y-auto p-2 font-mono text-[11px] leading-relaxed"
+          style={{ background: "rgba(0,0,0,0.25)" }}
+        >
+          {logs.length === 0 && (
+            <div style={{ color: "var(--faint)" }}>
+              {graph.nodes.length === 0
+                ? "Right-click the canvas to add a node."
+                : planPrompt.length < 3
+                  ? "Double-click the Plan node and describe the project, then press Run graph."
+                  : "Output from every node appears here."}
+            </div>
+          )}
+          {logs.map((l, i) => {
+            const node = graph.nodes.find((n) => n.id === l.node);
+            const color = node ? KIND_META[node.kind].color : "var(--muted)";
             return (
-              <div
-                key={role.id}
-                className="rounded-lg p-3"
-                style={{ background: "var(--panel-2)", border: "1px solid var(--border)" }}
-              >
-                <div className="text-sm font-semibold" style={{ color: "var(--text)" }}>
-                  {role.label}
-                </div>
-                <div className="mt-0.5 text-[11px]" style={{ color: "var(--faint)" }}>
-                  {role.description}
-                </div>
-                <select
-                  value={value}
-                  onChange={(e) => saveRole(role.id, e.target.value)}
-                  className="input mt-2 w-full text-sm"
-                >
-                  <option value="">
-                    Auto · {meta?.default_model ? shortRef(meta.default_model) : "default model"}
-                  </option>
-                  {grouped.map(([provider, list]) => (
-                    <optgroup key={provider} label={provider}>
-                      {list.map((m) => (
-                        <option key={m.ref} value={m.ref}>{m.label || m.model}</option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
-                <div className="mt-1 font-mono text-[11px]" style={{ color: "var(--faint)" }}>
-                  {value ? shortRef(value) : `auto → ${shortRef(meta?.default_model || "")}`}
-                </div>
+              <div key={i} className="slide-in whitespace-pre-wrap break-words">
+                <span style={{ color }}>[{node?.title || (l.node === "output" ? "system" : l.node)}]</span>{" "}
+                <span style={{ color: "var(--muted)" }}>{l.text}</span>
               </div>
             );
           })}
         </div>
-        {(meta?.models.length || 0) === 0 && (
-          <div className="mt-3 text-sm" style={{ color: "var(--err)" }}>
-            No models configured yet. Connect a provider on the Models page first.
-          </div>
-        )}
-      </Card>
+      </div>
 
-      <Card title={`Team builds (${teamBuilds.length})`}>
-        <div className="space-y-2">
-          {teamBuilds.map((t) => (
-            <div
-              key={t.id}
-              className="rounded-lg p-3 text-sm"
-              style={{ background: "var(--panel-2)", border: "1px solid var(--border)" }}
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold" style={{ color: "var(--text)" }}>#{t.id}</span>
-                <Badge status={t.status} />
-                <span className="font-mono text-xs" style={{ color: "var(--accent)" }}>{t.workspace}</span>
-                <span className="ml-auto text-xs" style={{ color: "var(--faint)" }}>
-                  {t.files_touched} files · {t.commands_run} cmds
-                </span>
+      {/* context menu */}
+      {menu && (
+        <div
+          className="fixed z-50 min-w-[210px] overflow-hidden rounded-lg border py-1 text-xs shadow-2xl"
+          style={{ left: menu.x, top: menu.y, background: "var(--panel-3)", borderColor: "var(--border-strong)" }}
+          onContextMenu={(e) => e.preventDefault()}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {menu.edgeId ? (
+            <MenuItem label="Delete connection" danger onClick={() => { deleteEdge(menu.edgeId!); setMenu(null); }} />
+          ) : menu.nodeId ? (
+            <>
+              <div className="px-3 py-1 text-[10px] uppercase tracking-wider" style={{ color: "var(--faint)" }}>
+                {graph.nodes.find((n) => n.id === menu.nodeId)?.title || "Node"}
               </div>
-              <div className="mt-1 text-xs" style={{ color: "var(--muted)" }}>
-                {t.prompt.replace(/^\[team\]\s*/, "")}
+              <MenuItem label="Edit node" onClick={() => { setSelected(menu.nodeId!); setEditing(menu.nodeId!); setMenu(null); }} />
+              <MenuItem label="Duplicate node" onClick={() => { duplicateNode(menu.nodeId!); setMenu(null); }} />
+              <MenuItem label="Connect to…" onClick={() => { setLinkFrom(menu.nodeId!); setMenu(null); pushLog("output", "click another node to connect it"); }} />
+              <div className="my-1 border-t" style={{ borderColor: "var(--border)" }} />
+              <MenuItem label="Delete node" danger onClick={() => { deleteNode(menu.nodeId!); setMenu(null); }} />
+            </>
+          ) : (
+            <>
+              <div className="px-3 py-1 text-[10px] uppercase tracking-wider" style={{ color: "var(--faint)" }}>
+                Add node
               </div>
-              {t.summary && (
-                <div className="mt-1 line-clamp-3 text-xs" style={{ color: "var(--faint)" }}>
-                  {t.summary}
-                </div>
-              )}
-            </div>
-          ))}
-          {teamBuilds.length === 0 && (
-            <div className="text-sm" style={{ color: "var(--muted)" }}>No team builds yet.</div>
+              {KINDS.map((k) => (
+                <MenuItem
+                  key={k}
+                  label={`${KIND_META[k].icon}  ${KIND_META[k].label}`}
+                  onClick={() => {
+                    addNode(k, menu.at || { x: 50, y: 50 });
+                    setMenu(null);
+                  }}
+                />
+              ))}
+              <div className="my-1 border-t" style={{ borderColor: "var(--border)" }} />
+              <MenuItem label="Restore default pipeline" onClick={() => { resetGraph(); setMenu(null); }} />
+              <MenuItem label="Clear canvas" danger onClick={() => { clearGraph(); setMenu(null); }} />
+            </>
           )}
         </div>
-      </Card>
+      )}
+
+      {selectedNode && (
+        <div className="sr-only">Selected {selectedNode.title}</div>
+      )}
+      {!running && summary && <div className="sr-only">{summary}</div>}
     </div>
+  );
+}
+
+function MenuItem({ label, onClick, danger }: { label: string; onClick: () => void; danger?: boolean }) {
+  return (
+    <button
+      onClick={onClick}
+      className="block w-full px-3 py-1.5 text-left transition hover:bg-white/5"
+      style={{ color: danger ? "var(--err)" : "var(--text)" }}
+    >
+      {label}
+    </button>
   );
 }

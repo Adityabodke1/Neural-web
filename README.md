@@ -1,7 +1,7 @@
 # NEURAL WEB
 
 **Autonomous AI web research, scraping, extraction & coding-agent platform.**
-Created by **ADITYA BODKE** · v3.3.0 · installable desktop app for Ubuntu/Linux, macOS and Windows
+Created by **ADITYA BODKE** · v3.4.0 · installable desktop app for Ubuntu/Linux, macOS and Windows
 
 NEURAL WEB plans research, searches the web, scrapes pages, extracts structured
 data **with per-field provenance**, verifies claims against multiple sources,
@@ -28,7 +28,7 @@ Installation link for app : https://github.com/Adityabodke1/Neural-web/releases
 | **Quotas** | Per-model token usage, bars, provider-reported quotas where available (OpenRouter credits), manual limits clearly labeled. Never invents limits ("Quota unavailable" instead). |
 | **Benchmarks** | Reproducible real-model tests scored /10 by mechanical validators. Untested capabilities are reported as *untested* — no fake ratings. |
 | **Coding agent** | Inspect → plan → git checkpoint → build with real file/terminal/browser tools → verify → factual summary. 3 permission levels + approval queue. |
-| **Project team** | Visual Unreal-style blueprint: choose a **Project Manager**, **Coding**, **Marketing** and **Hosting/DevOps** model. The lead plans and reviews, coding builds and verifies, marketing and hosting run **in parallel**, and the lead ships it. Live node graph, per-node inspectors, Fast/Balanced/Deep speed presets, real timeouts. |
+| **Project team** | Canvas-only visual coding graph. Right-click to add/delete nodes, double-click to edit each node's prompt and model in place, drag to arrange and connect, then **Run graph**. The default pipeline is Plan → Coding → Marketing + Hosting → Review; any DAG of up to 24 nodes executes for real, with output streaming at the bottom. |
 | **Zero trust** | Folder allow-list, OS sandbox (bubblewrap), command policy, SSRF guard, secret redaction, audit log, emergency stop. |
 | **Exports** | JSON / CSV / Excel with source-URL, evidence and verification columns. |
 | **Memory** | SQLite + semantic search (sentence-transformers if installed, hashing embedder otherwise; FAISS if installed, NumPy otherwise). |
@@ -123,16 +123,23 @@ clears the invalid endpoint.
 
 ### Build with a project team (multiple models)
 
-Open **Project team** in the sidebar, authorize a workspace, then pick a model
-for each role — **Project Manager**, **Coding**, **Marketing** and
-**Hosting/DevOps**. Leave a role on **Auto** to use the default model. Choices
-are saved, so they survive restarts.
+Open **Project team** in the sidebar, authorize a workspace, and you get a
+canvas-only coding graph — no roster, brief card or task list.
 
-The page is a **visual blueprint** like Unreal Engine: a node graph with the
-Project Manager on top, Coding below it, Marketing and Hosting side by side,
-and the Project Manager reviewing at the bottom. Nodes light up live, the wires
-animate while work flows through them, and clicking any node opens an inspector
-with that node's log, model, timing and artifacts.
+- **Right-click the canvas** to add a Plan, Coding, Marketing, Hosting, Review
+  or Task node. Right-click a node to edit, duplicate or delete it.
+- **Double-click any node** to edit its title, type, model and prompt in place.
+  Leave the model on **Auto** to use the default for that role.
+- **Drag a node** to arrange the graph. Drag the circle handle on its right
+  edge onto another node to connect them; right-click a wire to delete it.
+- **Run graph** executes the graph as a real DAG, one dependency wave at a
+  time. Independent nodes run concurrently, while coding nodes run one at a
+  time so their tool output stays attributable. The graph is saved in the
+  browser, so it survives reloads (up to 24 nodes / 64 wires).
+
+The Plan node holds the project brief; **Run graph** stays disabled until it
+has a prompt. The default graph is the proven pipeline: **Plan → Coding →
+(Marketing + Hosting) → Review**, and every node can use a different model.
 
 Pick a **speed preset** before starting:
 
@@ -154,9 +161,11 @@ The run is real:
    launch/deploy paths and never overwrite source files.
 4. **Project Manager** reviews the output and writes `TEAM_REPORT.md`.
 
-Every stage streams live. Each model call has a hard timeout and the whole run
-is capped, so a stalled provider cannot leave the task running forever. If a
-stage fails, the run is reported honestly instead of being marked complete.
+Every node streams live into the output dock at the bottom; the wires animate
+while work flows through them and each node shows its status, model and timing.
+Each model call has a hard timeout and the whole run is capped, so a stalled
+provider cannot leave the task running forever. If a node fails, the run is
+reported honestly instead of being marked complete.
 
 ### Where the app stores data
 
