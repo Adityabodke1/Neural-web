@@ -35,6 +35,40 @@ async def update_provider(provider_id: str, req: ProviderUpdate):
     return p
 
 
+class ProviderCreate(BaseModel):
+    id: str = Field(min_length=2, max_length=41)
+    name: str = Field(default="", max_length=120)
+    kind: str = "openai_compat"
+    base_url: str = Field(min_length=8, max_length=500)
+    api_key: str | None = Field(default=None, max_length=400)
+    test: bool = True
+
+
+@router.post("/providers")
+async def create_provider(req: ProviderCreate):
+    """Add any OpenAI-compatible or Gemini provider at runtime."""
+    try:
+        p = pm.create_provider(req.id, req.name or req.id, req.kind,
+                               req.base_url, api_key=req.api_key)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    result: dict = {"provider": p, "sync": None}
+    if req.api_key:
+        result["sync"] = await _sync_provider(p["id"], run_test=req.test)
+    return result
+
+
+@router.delete("/providers/{provider_id}")
+async def delete_provider(provider_id: str):
+    try:
+        removed = pm.delete_provider(provider_id)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    if not removed:
+        raise HTTPException(404, f"unknown provider {provider_id}")
+    return {"removed": True}
+
+
 @router.delete("/providers/{provider_id}/key")
 async def delete_key(provider_id: str):
     pm.remove_provider_key(provider_id)

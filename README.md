@@ -1,7 +1,7 @@
 # NEURAL WEB
 
 **Autonomous AI web research, scraping, extraction & coding-agent platform.**
-Created by **ADITYA BODKE** · v3.1.0 · installable desktop app for Ubuntu/Linux, macOS and Windows
+Created by **ADITYA BODKE** · v3.2.0 · installable desktop app for Ubuntu/Linux, macOS and Windows
 
 NEURAL WEB plans research, searches the web, scrapes pages, extracts structured
 data **with per-field provenance**, verifies claims against multiple sources,
@@ -23,7 +23,7 @@ Installation link for app : https://github.com/Adityabodke1/Neural-web/releases
 | **Extraction** | Every field carries `value`, `source_url`, `evidence` snippet, `confidence`, `verification`. Missing fields are `null` — never invented. |
 | **Verification** | Cross-checking against other fetched sources; statuses: `verified` / `partial` / `unverified` / `contradicted`. |
 | **Source transparency** | `sources`, `sources --record N`, `explain-source --record N --field F` show exactly where every value came from. |
-| **Multi-model AI** | Groq, Gemini, OpenAI, OpenRouter, Cerebras, Together, any OpenAI-compatible endpoint. Keys at runtime — never hardcoded, never sent to the frontend. |
+| **Multi-model AI** | 27 built-in providers — Groq, Gemini, OpenAI, OpenRouter, Anthropic, Mistral, DeepSeek, xAI, Perplexity, Together, Cerebras, Fireworks, Ollama, LM Studio, vLLM and more — plus **Add provider** for any OpenAI-compatible or Gemini endpoint at runtime. Keys at runtime — never hardcoded, never sent to the frontend. |
 | **Model manager** | Add/import/select/remove/test models, per-task assignment, `--model auto`, always tells you which model was used, never silently switches. |
 | **Quotas** | Per-model token usage, bars, provider-reported quotas where available (OpenRouter credits), manual limits clearly labeled. Never invents limits ("Quota unavailable" instead). |
 | **Benchmarks** | Reproducible real-model tests scored /10 by mechanical validators. Untested capabilities are reported as *untested* — no fake ratings. |
@@ -99,6 +99,27 @@ scripts/dev-desktop.sh
 If a key was saved but no models were imported yet, the app syncs automatically
 the next time the Models page opens. A live test that fails for lack of credits
 still keeps the imported models, so the picker keeps working.
+
+### Add any provider
+
+The Models page ships with these built-ins:
+
+**Groq · Google Gemini · OpenAI · OpenRouter · Cerebras · Together AI ·
+Anthropic (Claude) · Mistral · DeepSeek · xAI (Grok) · Perplexity · Fireworks ·
+DeepInfra · Hyperbolic · Novita · SambaNova · Nebius · Moonshot (Kimi) ·
+Zhipu (GLM) · Alibaba DashScope (Qwen) · NVIDIA NIM · Cohere · Requesty ·
+Ollama · LM Studio · vLLM · Custom OpenAI-compatible**
+
+Not listed? Use **Add a provider** at the top of the Models page. Enter an id
+(for example `orcarouter`), a display name, the provider's base URL from its
+docs (usually ending in `/v1`) and its API key. The app stores the key, imports
+the live model catalog and selects a default model. User-added providers can be
+removed again (with their models) from the same card.
+
+Local servers (Ollama, LM Studio, vLLM) need no real key — any placeholder such
+as `local` works. If a key was accidentally pasted into the Custom provider's
+endpoint field, the app detects it on startup, moves it into the key store and
+clears the invalid endpoint.
 
 ### Build with a project team (multiple models)
 

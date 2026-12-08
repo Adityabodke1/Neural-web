@@ -11,6 +11,7 @@ import logging
 import re
 from datetime import datetime, timezone
 from typing import Optional
+from urllib.parse import urlparse
 
 from ..database.database import db, init_db
 from .adapter import AdapterError, build_adapter, parse_json_loose
@@ -48,6 +49,29 @@ def bootstrap_from_env() -> None:
     if cfg.has_groq() and not _any_model():
         add_model("groq", cfg.GROQ_MODEL, label=cfg.GROQ_MODEL, is_default=True)
         add_model("groq", cfg.GROQ_FALLBACK_MODEL, label=cfg.GROQ_FALLBACK_MODEL)
+    _repair_custom_endpoint()
+
+
+def _repair_custom_endpoint() -> None:
+    """Fix a common mis-paste: an API key entered as the "custom" base URL.
+
+    A key can never be a URL, so the endpoint is cleared. If no key was saved
+    yet, the pasted value is moved into the key store instead of being lost.
+    """
+    p = get_provider("custom")
+    if not p:
+        return
+    url = (p.get("base_url") or "").strip()
+    if not url or url.startswith(("http://", "https://")):
+        return
+    if not p.get("api_key_present") and "://" not in url and len(url) >= 20:
+        try:
+            update_provider("custom", api_key=url)
+        except Exception:                     # noqa: BLE001 - repair is best-effort
+            pass
+    with db() as conn:
+        conn.execute("UPDATE providers SET base_url='' WHERE id='custom'")
+    log.warning("cleared invalid 'custom' endpoint (it was not a URL)")
 
 
 def _any_model() -> bool:
@@ -55,18 +79,23 @@ def _any_model() -> bool:
         return conn.execute("SELECT COUNT(*) c FROM ai_models").fetchone()["c"] > 0
 
 
+def _decorate_provider(d: dict) -> dict:
+    key = _provider_key(d)
+    meta = BUILTIN_BY_ID.get(d["id"], {})
+    d["api_key_present"] = bool(key)
+    d["api_key_masked"] = secrets_store.mask(key)
+    d["builtin"] = d["id"] in BUILTIN_BY_ID
+    d["notes"] = meta.get("notes", "")
+    d["keys_url"] = meta.get("keys_url", "")
+    d["local"] = bool(meta.get("local"))
+    d.pop("_db_row", None)
+    return d
+
+
 def list_providers() -> list[dict]:
     with db() as conn:
         rows = conn.execute("SELECT * FROM providers ORDER BY id").fetchall()
-    out = []
-    for r in rows:
-        d = dict(r)
-        key = _provider_key(d)
-        d["api_key_present"] = bool(key)
-        d["api_key_masked"] = secrets_store.mask(key)
-        d.pop("_db_row", None)
-        out.append(d)
-    return out
+    return [_decorate_provider(dict(r)) for r in rows]
 
 
 def get_provider(provider_id: str) -> Optional[dict]:
@@ -74,11 +103,70 @@ def get_provider(provider_id: str) -> Optional[dict]:
         row = conn.execute("SELECT * FROM providers WHERE id=?", (provider_id,)).fetchone()
     if not row:
         return None
-    d = dict(row)
-    key = _provider_key(d)
-    d["api_key_present"] = bool(key)
-    d["api_key_masked"] = secrets_store.mask(key)
-    return d
+    return _decorate_provider(dict(row))
+
+
+_PROVIDER_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{1,40}$")
+_PROVIDER_KINDS = {"openai_compat", "gemini"}
+
+
+def create_provider(provider_id: str, name: str, kind: str, base_url: str,
+                    *, notes: str = "", api_key: Optional[str] = None) -> dict:
+    """Add a provider at runtime (any OpenAI-compatible router or Gemini).
+
+    This is what makes "any provider" possible without editing code: the user
+    supplies the id, display name and base URL from the provider's docs.
+    """
+    pid = (provider_id or "").strip().lower()
+    if not _PROVIDER_ID.match(pid):
+        raise ValueError(
+            "provider id must be 2-41 chars: lowercase letters, digits, '-' or '_'")
+    if pid in BUILTIN_BY_ID:
+        raise ValueError(f"provider {pid} already exists")
+    if get_provider(pid):
+        raise ValueError(f"provider {pid} already exists")
+    kind = (kind or "openai_compat").strip()
+    if kind not in _PROVIDER_KINDS:
+        raise ValueError(f"unsupported provider kind: {kind}")
+    base_url = (base_url or "").strip()
+    if not base_url:
+        raise ValueError("base_url is required")
+    if not re.match(r"^https?://", base_url):
+        raise ValueError("base_url must start with http:// or https://")
+    if base_url.endswith("/chat/completions"):
+        base_url = base_url[: -len("/chat/completions")]
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO providers (id, name, kind, base_url, enabled, key_source,"
+            " created_at) VALUES (?,?,?,?,1,'none',?)",
+            (pid, (name or pid).strip()[:120], kind, base_url, utcnow()))
+    if api_key:
+        update_provider(pid, api_key=api_key)
+    log.info("added provider %s (%s)", pid, base_url)
+    return get_provider(pid) or {}
+
+
+def delete_provider(provider_id: str) -> bool:
+    """Remove a user-added provider, its key and its imported models.
+
+    Built-in providers cannot be deleted (they can be disabled instead).
+    """
+    if provider_id in BUILTIN_BY_ID:
+        raise ValueError(f"built-in provider {provider_id} cannot be deleted")
+    if not get_provider(provider_id):
+        return False
+    secrets_store.delete_key(provider_id)
+    with db() as conn:
+        refs = [r["id"] for r in conn.execute(
+            "SELECT id FROM ai_models WHERE provider_id=?", (provider_id,))]
+        if refs:
+            marks = ",".join("?" * len(refs))
+            conn.execute(f"DELETE FROM quotas WHERE model_ref IN ({marks})", refs)
+            conn.execute(f"DELETE FROM benchmarks WHERE model_ref IN ({marks})", refs)
+        conn.execute("DELETE FROM usage_log WHERE provider=?", (provider_id,))
+        conn.execute("DELETE FROM ai_models WHERE provider_id=?", (provider_id,))
+        cur = conn.execute("DELETE FROM providers WHERE id=?", (provider_id,))
+        return cur.rowcount > 0
 
 
 def update_provider(provider_id: str, *, base_url: Optional[str] = None,
@@ -113,6 +201,14 @@ def _provider_key(provider_row: dict) -> str:
     return secrets_store.get_key(provider_row["id"], db_value="")
 
 
+def _is_local_url(url: str) -> bool:
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
+
+
 def _adapter_for(provider_id: str):
     p = get_provider(provider_id)
     if not p:
@@ -120,6 +216,8 @@ def _adapter_for(provider_id: str):
     if not p.get("enabled"):
         raise AdapterError(f"provider {provider_id} is disabled")
     key = _provider_key(p)
+    if not key and _is_local_url(p.get("base_url", "")):
+        key = "local"          # Ollama / LM Studio / vLLM ignore the key
     if not key:
         raise AdapterError(f"provider {provider_id} has no API key configured")
     return build_adapter(p, key)

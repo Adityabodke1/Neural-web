@@ -27,6 +27,10 @@ interface ProviderRow {
   api_key_masked: string;
   api_key_present: boolean;
   key_source: string;
+  builtin?: boolean;
+  notes?: string;
+  keys_url?: string;
+  local?: boolean;
 }
 interface Bench {
   model_ref: string;
@@ -67,6 +71,15 @@ export default function Models() {
   const [query, setQuery] = useState("");
   const [providerFilter, setProviderFilter] = useState("all");
   const [newModel, setNewModel] = useState({ provider: "groq", model_id: "" });
+  const [newProvider, setNewProvider] = useState({
+    id: "",
+    name: "",
+    kind: "openai_compat",
+    base_url: "",
+    api_key: "",
+  });
+  const [addingProvider, setAddingProvider] = useState(false);
+  const [endpoints, setEndpoints] = useState<Record<string, string>>({});
 
   const autoSynced = useRef<Set<string>>(new Set());
 
@@ -92,6 +105,7 @@ export default function Models() {
         if (
           prov.api_key_present &&
           prov.enabled &&
+          !!prov.base_url &&
           (counts.get(prov.id) || 0) === 0 &&
           !autoSynced.current.has(prov.id)
         ) {
@@ -170,6 +184,69 @@ export default function Models() {
     }
   }
 
+  async function addProvider() {
+    const p = newProvider;
+    if (!p.id.trim() || !p.base_url.trim()) {
+      setErr("Provider id and base URL are required.");
+      return;
+    }
+    setAddingProvider(true);
+    setErr("");
+    try {
+      const res = await api.post<{ provider: ProviderRow; sync: SyncResult | null }>(
+        "/providers",
+        {
+          id: p.id.trim().toLowerCase(),
+          name: p.name.trim() || p.id.trim(),
+          kind: p.kind,
+          base_url: p.base_url.trim(),
+          api_key: p.api_key.trim() || undefined,
+          test: true,
+        }
+      );
+      if (res.sync) applyResult(res.provider.id, res.sync);
+      else setProviderStatus(res.provider.id, {
+        kind: "warn",
+        msg: "Provider added. Paste its API key and press Save & sync.",
+      });
+      setNewProvider({ id: "", name: "", kind: "openai_compat", base_url: "", api_key: "" });
+      await load();
+    } catch (e) {
+      setErr(`Could not add provider: ${e}`);
+    } finally {
+      setAddingProvider(false);
+    }
+  }
+
+  async function saveEndpoint(id: string) {
+    const url = (endpoints[id] ?? "").trim();
+    if (!url) return;
+    setBusy((b) => ({ ...b, [id]: true }));
+    try {
+      await api.patch(`/providers/${id}`, { base_url: url });
+      setProviderStatus(id, { kind: "ok", msg: "Endpoint saved." });
+      setEndpoints((e) => ({ ...e, [id]: "" }));
+      await load();
+    } catch (e) {
+      setProviderStatus(id, { kind: "err", msg: `Endpoint save failed: ${e}` });
+    } finally {
+      setBusy((b) => ({ ...b, [id]: false }));
+    }
+  }
+
+  async function removeProvider(id: string) {
+    if (!window.confirm(`Remove provider "${id}" and its imported models?`)) return;
+    setBusy((b) => ({ ...b, [id]: true }));
+    try {
+      await api.del(`/providers/${id}`);
+      await load();
+    } catch (e) {
+      setProviderStatus(id, { kind: "err", msg: `Remove failed: ${e}` });
+    } finally {
+      setBusy((b) => ({ ...b, [id]: false }));
+    }
+  }
+
   const modelCount = useMemo(() => {
     const c = new Map<string, number>();
     for (const m of models) c.set(m.provider, (c.get(m.provider) || 0) + 1);
@@ -199,10 +276,86 @@ export default function Models() {
         </h1>
         <p className="mt-1 text-sm" style={{ color: "var(--muted)" }}>
           Paste a key, then Save &amp; sync — the provider&apos;s live catalog is imported and a
-          default model is selected automatically.
+          default model is selected automatically. Your provider isn&apos;t listed? Add any
+          OpenAI-compatible or Gemini endpoint at the top.
         </p>
       </div>
       {err && <div className="panel p-3 text-sm" style={{ color: "var(--err)" }}>{err}</div>}
+
+      <Card title="Add a provider — any OpenAI-compatible or Gemini endpoint">
+        <p className="mb-3 text-xs" style={{ color: "var(--muted)" }}>
+          Not in the list? Add it here using the base URL from the provider&apos;s docs
+          (usually ending in <code>/v1</code>). The live catalog is imported and a
+          default model is chosen automatically. For local servers (Ollama, LM Studio,
+          vLLM) any placeholder key works.
+        </p>
+        <div className="grid gap-2 md:grid-cols-2">
+          <label className="text-xs" style={{ color: "var(--muted)" }}>
+            Provider id
+            <input
+              className="input mt-1 w-full text-xs"
+              placeholder="e.g. orcarouter"
+              value={newProvider.id}
+              onChange={(e) => setNewProvider({ ...newProvider, id: e.target.value })}
+            />
+          </label>
+          <label className="text-xs" style={{ color: "var(--muted)" }}>
+            Display name
+            <input
+              className="input mt-1 w-full text-xs"
+              placeholder="e.g. Orca Router"
+              value={newProvider.name}
+              onChange={(e) => setNewProvider({ ...newProvider, name: e.target.value })}
+            />
+          </label>
+          <label className="text-xs md:col-span-2" style={{ color: "var(--muted)" }}>
+            Base URL
+            <input
+              className="input mt-1 w-full text-xs"
+              placeholder="https://api.example.com/v1"
+              value={newProvider.base_url}
+              onChange={(e) =>
+                setNewProvider({ ...newProvider, base_url: e.target.value })
+              }
+            />
+          </label>
+          <label className="text-xs" style={{ color: "var(--muted)" }}>
+            API key (optional now)
+            <input
+              type="password"
+              className="input mt-1 w-full text-xs"
+              placeholder="paste key…"
+              value={newProvider.api_key}
+              onChange={(e) =>
+                setNewProvider({ ...newProvider, api_key: e.target.value })
+              }
+            />
+          </label>
+          <label className="text-xs" style={{ color: "var(--muted)" }}>
+            Protocol
+            <select
+              className="input mt-1 w-full text-xs"
+              value={newProvider.kind}
+              onChange={(e) => setNewProvider({ ...newProvider, kind: e.target.value })}
+            >
+              <option value="openai_compat">OpenAI-compatible</option>
+              <option value="gemini">Google Gemini (native)</option>
+            </select>
+          </label>
+        </div>
+        <div className="mt-3 flex items-center gap-3">
+          <button
+            className="btn btn-primary text-xs"
+            disabled={addingProvider}
+            onClick={() => void addProvider()}
+          >
+            {addingProvider ? "Adding…" : "Add provider & import models"}
+          </button>
+          <span className="text-xs" style={{ color: "var(--faint)" }}>
+            Keys are stored server-side and only ever shown masked.
+          </span>
+        </div>
+      </Card>
 
       <Card title="Providers (keys stay server-side — masked here)">
         <div className="space-y-3">
@@ -274,7 +427,48 @@ export default function Models() {
                   >
                     Test
                   </button>
+                  {!p.builtin && (
+                    <button
+                      className="btn text-xs"
+                      style={{ color: "var(--err)", borderColor: "rgba(224,108,117,0.3)" }}
+                      disabled={isBusy}
+                      onClick={() => void removeProvider(p.id)}
+                      title="Delete this provider, its key and its imported models"
+                    >
+                      Remove
+                    </button>
+                  )}
                 </div>
+                {(p.id === "custom" || !p.builtin) && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <span className="text-[10px] uppercase" style={{ color: "var(--faint)" }}>
+                      endpoint
+                    </span>
+                    <input
+                      className="input flex-1 text-xs"
+                      placeholder={p.base_url || "https://your-provider.example/v1"}
+                      value={endpoints[p.id] ?? ""}
+                      onChange={(e) =>
+                        setEndpoints((prev) => ({ ...prev, [p.id]: e.target.value }))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !isBusy) void saveEndpoint(p.id);
+                      }}
+                    />
+                    <button
+                      className="btn text-xs"
+                      disabled={isBusy || !(endpoints[p.id] || "").trim()}
+                      onClick={() => void saveEndpoint(p.id)}
+                    >
+                      Save endpoint
+                    </button>
+                  </div>
+                )}
+                {p.notes && (
+                  <div className="mt-1 text-[11px]" style={{ color: "var(--faint)" }}>
+                    {p.notes}
+                  </div>
+                )}
                 {isBusy && (
                   <div className="mt-2">
                     <Spinner label="Talking to the provider…" />
