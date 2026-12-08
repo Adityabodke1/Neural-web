@@ -1,12 +1,15 @@
 """Multi-model project team.
 
-A project is built by several models working in sequence, each with its own
+A project is built by several models working together, each with its own
 role — exactly like a small software team:
 
-    Project Manager  → plans the build, assigns work, reviews the result
+    Project Manager  → plans the build, then reviews and ships the result
     Coding           → writes the code, installs dependencies, verifies it
     Marketing        → writes launch copy, README material and landing content
     Hosting/DevOps   → adds deployment config and verifies the production build
+
+Marketing and Hosting run concurrently after Coding; the two Project Manager
+steps (plan and review) are separate graph nodes.
 
 The user picks which configured model plays each role. Selection is stored in
 ``app_settings`` so it survives restarts. Every stage runs for real inside the
@@ -53,6 +56,8 @@ ROLE_IDS = set(ROLE_BY_ID)
 
 MAX_SUPPORT_BYTES = 400_000
 MAX_SUPPORT_FILES = 24
+# One model call must never hang the whole team run.
+STAGE_TIMEOUT = 200.0
 
 # Supporting roles may only create/modify launch + deployment assets. They
 # must never overwrite the coding model's source files.
@@ -165,12 +170,11 @@ _PLAN_SCHEMA = {
     "properties": {
         "project_name": {"type": "string"},
         "summary": {"type": "string"},
-        "stack": {"type": "array", "items": {"type": "string"}},
-        "milestones": {"type": "array", "items": {
-            "type": "object",
-            "properties": {"title": {"type": "string"},
-                           "detail": {"type": "string"}},
-            "required": ["title"]}},
+        # Models frequently return the stack as a comma-separated string or a
+        # keyed object; accept all of them and normalise afterwards instead of
+        # discarding an otherwise-good plan.
+        "stack": {"type": ["array", "string", "object"]},
+        "milestones": {"type": ["array", "object", "string"]},
         "coding_brief": {"type": "string"},
         "marketing_brief": {"type": "string"},
         "hosting_brief": {"type": "string"},
@@ -329,6 +333,49 @@ def _tree_lines(tree: dict, limit: int = 120) -> str:
     return "\n".join(lines) or "(empty)"
 
 
+def _normalize_plan(plan: dict) -> dict:
+    """Coerce the many shapes models return for ``stack`` and ``milestones``.
+
+    Real models sometimes send ``stack`` as a comma string and ``milestones``
+    as keyed objects or lists of lists. Accept those instead of throwing away
+    a usable plan because of a cosmetic type mismatch.
+    """
+    stack = plan.get("stack")
+    if isinstance(stack, dict):
+        stack = list(stack.values())
+    elif isinstance(stack, str):
+        stack = re.split(r"[,;/\n]+", stack)
+    if not isinstance(stack, (list, tuple)):
+        stack = []
+    plan["stack"] = [str(x).strip()[:60] for x in stack if str(x).strip()][:12]
+
+    raw = plan.get("milestones")
+    if isinstance(raw, dict):
+        raw = list(raw.values())
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        raw = []
+    milestones: list[dict] = []
+    for m in raw:
+        if isinstance(m, dict):
+            title = (m.get("title") or m.get("name") or m.get("step")
+                     or m.get("milestone") or "")
+            detail = (m.get("detail") or m.get("description")
+                      or m.get("summary") or "")
+        elif isinstance(m, (list, tuple)):
+            title = m[0] if m else ""
+            detail = m[1] if len(m) > 1 else ""
+        else:
+            title, detail = m, ""
+        title = str(title or "").strip()
+        if title:
+            milestones.append({"title": title[:120],
+                               "detail": str(detail or "")[:400]})
+    plan["milestones"] = milestones[:20]
+    return plan
+
+
 class TeamBuilder:
     """Runs one project through the lead → coding → marketing → hosting → review pipeline."""
 
@@ -348,6 +395,9 @@ class TeamBuilder:
         self.commands_run = 0
         self.coding_result: dict = {}
         self.deadline = time.monotonic() + 75 * 60
+        self._stage_started: dict[str, float] = {}
+        self._tree_cache: Optional[str] = None
+        self._tree_at = 0.0
 
     # ------------- helpers -------------
     def _spec(self, role: str) -> str:
@@ -359,22 +409,37 @@ class TeamBuilder:
             return _default_model_ref() or "auto"
         return spec
 
-    def _stage(self, role: str, status: str, detail: str = "") -> None:
-        payload = {"stage": role, "label": ROLE_BY_ID[role]["label"],
+    def _stage(self, role: str, status: str, detail: str = "",
+               node: Optional[str] = None) -> None:
+        """Emit one stage update.
+
+        ``role`` selects the model; ``node`` is the visual node in the blueprint
+        (plan/coding/marketing/hosting/review) so the two lead steps — planning
+        and review — never collapse into one node.
+        """
+        node = node or role
+        now = time.monotonic()
+        if status == "running":
+            self._stage_started[node] = now
+        payload = {"stage": role, "node": node, "label": ROLE_BY_ID[role]["label"],
                    "model": self._model_ref(role), "status": status,
                    "detail": detail[:600]}
-        self.stages.append(payload) if status in ("done", "failed", "skipped") else None
+        if status in ("done", "failed", "skipped") and node in self._stage_started:
+            payload["elapsed_ms"] = int((now - self._stage_started[node]) * 1000)
+        if status in ("done", "failed", "skipped"):
+            self.stages.append(payload)
         self.tm.event("team_stage", payload)
 
     def _stop(self) -> bool:
         return bool(self.tm.stop_requested or time.monotonic() > self.deadline)
 
-    def _emit_note(self, text: str) -> None:
+    def _emit_note(self, text: str, node: str = "") -> None:
         text = (text or "").strip()
         if text:
-            self.tm.event("note", {"text": text[:800]})
+            self.tm.event("note", {"text": text[:800], "node": node})
 
     def _write_support(self, role: str, files: list[dict]) -> list[str]:
+        node = "review" if role == "lead" else role
         written: list[str] = []
         skipped: list[str] = []
         for f in files:
@@ -389,18 +454,23 @@ class TeamBuilder:
                 skipped.append(f"{rel}: {str(e)[:120]}")
         if written:
             self.artifacts.extend(f"{role}: {p}" for p in written)
-            self.tm.event("team_files", {"stage": role, "files": written,
-                                         "skipped": skipped})
+            self.tm.event("team_files", {"stage": role, "node": node,
+                                         "files": written, "skipped": skipped})
         if skipped:
-            self.tm.event("warning", {"message":
+            self.tm.event("warning", {"node": node, "message":
                 f"{role} skipped {len(skipped)} file(s): " + "; ".join(skipped[:4])})
         return written
 
     def _tree(self) -> str:
+        now = time.monotonic()
+        if self._tree_cache is not None and now - self._tree_at < 2.0:
+            return self._tree_cache
         try:
-            return _tree_lines(workspace.file_tree(self.workspace, depth=3))
+            self._tree_cache = _tree_lines(workspace.file_tree(self.workspace, depth=3))
         except Exception:
-            return "(unavailable)"
+            self._tree_cache = "(unavailable)"
+        self._tree_at = now
+        return self._tree_cache
 
     # ------------- stages -------------
     async def _lead_plan(self) -> dict:
@@ -411,15 +481,15 @@ class TeamBuilder:
                 f"FILES:\n{self._tree()}\n\n"
                 "Create the plan JSON now.")
         try:
-            plan = await ai_provider.chat_json(
+            plan = await asyncio.wait_for(ai_provider.chat_json(
                 [{"role": "system", "content": _LEAD_SYSTEM},
                  {"role": "user", "content": user}],
                 request_type="team_lead_plan", session_id=f"code-{self.task_id}",
                 model_spec=self._spec("lead"), schema=_PLAN_SCHEMA,
-                temperature=0.3, max_tokens=3000)
+                temperature=0.3, max_tokens=3000), timeout=STAGE_TIMEOUT)
         except Exception as e:                 # noqa: BLE001 - plan must not kill the build
             log.warning("team lead plan failed: %s", e)
-            self.tm.event("warning", {"message":
+            self.tm.event("warning", {"node": "plan", "message":
                 f"lead planner could not produce JSON ({str(e)[:160]}); "
                 "using the request as the brief"})
             plan = {}
@@ -434,6 +504,7 @@ class TeamBuilder:
                         "Write accurate launch copy and a README pitch for this project.")
         plan.setdefault("hosting_brief",
                         "Add deployment configuration that fits the detected stack.")
+        plan = _normalize_plan(plan)
         self.plan = plan
         milestones = plan.get("milestones") or []
         steps = [{"step": str(m.get("title", ""))[:120], "status": "pending"}
@@ -447,7 +518,8 @@ class TeamBuilder:
             "milestones": milestones,
             "models": {r: self._model_ref(r) for r in ROLE_IDS},
         })
-        self._emit_note(f"Plan for {plan.get('project_name')}: {plan.get('summary')}")
+        self._emit_note(f"Plan for {plan.get('project_name')}: {plan.get('summary')}",
+                        node="plan")
         return plan
 
     async def _coding_stage(self) -> dict:
@@ -475,7 +547,8 @@ class TeamBuilder:
         self.commands_run += int(result.get("commands_run") or 0)
         self.coding_result = result
         self._emit_note(f"Coding stage: {result.get('status', 'unknown')} — "
-                        f"{result.get('summary') or result.get('error') or ''}")
+                        f"{result.get('summary') or result.get('error') or ''}",
+                        node="coding")
         return result
 
     async def _marketing_stage(self) -> dict:
@@ -486,16 +559,16 @@ class TeamBuilder:
                 f"FILES:\n{self._tree()}\n\n"
                 "Return the marketing files JSON now.")
         try:
-            data = await ai_provider.chat_json(
+            data = await asyncio.wait_for(ai_provider.chat_json(
                 [{"role": "system", "content": _MARKETING_SYSTEM},
                  {"role": "user", "content": user}],
                 request_type="team_marketing", session_id=f"code-{self.task_id}",
                 model_spec=self._spec("marketing"), schema=_FILES_SCHEMA,
-                temperature=0.5, max_tokens=4000)
+                temperature=0.5, max_tokens=4000), timeout=STAGE_TIMEOUT)
         except Exception as e:                 # noqa: BLE001
             log.warning("marketing stage failed: %s", e)
             data = {"summary": "", "files": []}
-            self.tm.event("warning", {"message":
+            self.tm.event("warning", {"node": "marketing", "message":
                 f"marketing model failed ({str(e)[:160]})"})
         files = _sanitize_files((data or {}).get("files"))
         written = self._write_support("marketing", files)
@@ -505,7 +578,8 @@ class TeamBuilder:
             self._write_support("marketing", [{"path": "MARKETING.md",
                                                "content": fallback}])
         summary = str((data or {}).get("summary", ""))[:600]
-        self._emit_note(f"Marketing: {summary or 'launch assets written'}")
+        self._emit_note(f"Marketing: {summary or 'launch assets written'}",
+                        node="marketing")
         return {"role": "marketing", "summary": summary,
                 "files": written, "status": "done" if written else "skipped"}
 
@@ -517,23 +591,24 @@ class TeamBuilder:
                 f"FILES:\n{self._tree()}\n\n"
                 "Return the deployment-files JSON now.")
         try:
-            data = await ai_provider.chat_json(
+            data = await asyncio.wait_for(ai_provider.chat_json(
                 [{"role": "system", "content": _HOSTING_SYSTEM},
                  {"role": "user", "content": user}],
                 request_type="team_hosting", session_id=f"code-{self.task_id}",
                 model_spec=self._spec("hosting"), schema=_HOSTING_SCHEMA,
-                temperature=0.3, max_tokens=4000)
+                temperature=0.3, max_tokens=4000), timeout=STAGE_TIMEOUT)
         except Exception as e:                 # noqa: BLE001
             log.warning("hosting stage failed: %s", e)
             data = {"summary": "", "files": []}
-            self.tm.event("warning", {"message":
+            self.tm.event("warning", {"node": "hosting", "message":
                 f"hosting model failed ({str(e)[:160]})"})
         files = _sanitize_files((data or {}).get("files"))
         written = self._write_support("hosting", files)
         build_command = str((data or {}).get("build_command") or "").strip()
         build_ok: Optional[bool] = None
         if build_command and _is_safe_build(build_command):
-            self.tm.event("command", {"command": build_command[:200],
+            self.tm.event("command", {"node": "hosting",
+                                      "command": build_command[:200],
                                       "exit_code": None,
                                       "output_tail": "hosting verification"})
             try:
@@ -544,17 +619,18 @@ class TeamBuilder:
                 build_ok = exit_code == 0
                 self.commands_run += 1
                 self.tm.event("command", {
+                    "node": "hosting",
                     "command": build_command[:200], "exit_code": exit_code,
                     "output_tail": (result.get("stdout") or "")[-800:]})
                 if not build_ok:
-                    self.tm.event("warning", {"message":
+                    self.tm.event("warning", {"node": "hosting", "message":
                         f"hosting build command failed (exit {exit_code})"})
             except Exception as e:             # noqa: BLE001
                 build_ok = False
-                self.tm.event("warning", {"message":
+                self.tm.event("warning", {"node": "hosting", "message":
                     f"hosting build command not run: {str(e)[:160]}"})
         elif build_command:
-            self.tm.event("warning", {"message":
+            self.tm.event("warning", {"node": "hosting", "message":
                 "hosting build command rejected as unsafe; skipped"})
         if not written:
             fallback = (f"# Deployment — {self.plan.get('project_name', 'project')}\n\n"
@@ -565,7 +641,7 @@ class TeamBuilder:
         detail = summary or "deployment assets written"
         if build_ok is not None:
             detail += f" · build {'passed' if build_ok else 'failed'}"
-        self._emit_note(f"Hosting: {detail}")
+        self._emit_note(f"Hosting: {detail}", node="hosting")
         return {"role": "hosting", "summary": summary, "files": written,
                 "build_command": build_command, "build_ok": build_ok,
                 "status": "done" if written else "skipped"}
@@ -581,12 +657,12 @@ class TeamBuilder:
             "files": self._tree(),
         }
         try:
-            data = await ai_provider.chat_json(
+            data = await asyncio.wait_for(ai_provider.chat_json(
                 [{"role": "system", "content": _REVIEW_SYSTEM},
                  {"role": "user", "content": json.dumps(context, default=str)[:16000]}],
                 request_type="team_review", session_id=f"code-{self.task_id}",
                 model_spec=self._spec("lead"), schema=_REVIEW_SCHEMA,
-                temperature=0.2, max_tokens=3000)
+                temperature=0.2, max_tokens=3000), timeout=STAGE_TIMEOUT)
         except Exception as e:                 # noqa: BLE001
             log.warning("team review failed: %s", e)
             data = {}
@@ -602,7 +678,7 @@ class TeamBuilder:
             verdict = "shipped" if self.coding_result.get("status") == "complete" \
                 else "needs_work"
         self._write_support("lead", [{"path": "TEAM_REPORT.md", "content": report}])
-        self._emit_note(f"Project manager review: {verdict}")
+        self._emit_note(f"Project manager review: {verdict}", node="review")
         return {"verdict": verdict, "report": report}
 
     def _stage_result(self, role: str) -> dict:
@@ -643,7 +719,13 @@ class TeamBuilder:
             return self._finish("failed", error=str(e))
         self._update_task(status="running")
         try:
-            return await self._run_stages()
+            # Hard ceiling for the whole run so a stuck model can never leave the
+            # task "running" forever; the per-stage timeout fires far sooner.
+            return await asyncio.wait_for(self._run_stages(), timeout=75 * 60)
+        except asyncio.TimeoutError:
+            msg = "team build timed out after 75 minutes"
+            self.tm.event("error", {"message": msg})
+            return self._finish("failed", error=msg)
         except Exception as e:                 # noqa: BLE001 - never leave a run hanging
             log.exception("team build crashed")
             self.tm.event("error", {"message": str(e)[:400]})
@@ -652,48 +734,74 @@ class TeamBuilder:
     async def _run_stages(self) -> dict:
         try:
             workspace.checkpoint(self.workspace, f"before team build #{self.task_id}")
-            self.tm.event("checkpoint", {"workspace": self.workspace})
+            self.tm.event("checkpoint", {"node": "plan", "workspace": self.workspace})
         except Exception as e:                 # noqa: BLE001
-            self.tm.event("warning", {"message": f"no git checkpoint: {e}"})
+            self.tm.event("warning", {"node": "plan",
+                                      "message": f"no git checkpoint: {e}"})
 
-        self._stage("lead", "running")
+        # 1) Project manager plans the build.
+        self._stage("lead", "running", node="plan")
         await self._lead_plan()
-        self._stage("lead", "done", f"plan: {self.plan.get('project_name', '')}")
+        self._stage("lead", "done", f"plan: {self.plan.get('project_name', '')}",
+                    node="plan")
 
         if self._stop():
             return self._finish("stopped", summary="stopped before coding")
 
-        self._stage("coding", "running")
+        # 2) The coding model builds the project.
+        self._stage("coding", "running", node="coding")
         await self._coding_stage()
         coding_status = self.coding_result.get("status", "stopped")
         self._stage("coding", "done" if coding_status == "complete" else "failed",
-                    self.coding_result.get("summary") or coding_status)
+                    self.coding_result.get("summary") or coding_status,
+                    node="coding")
 
+        # 3) Marketing and hosting read the same finished codebase and never touch
+        # source files, so run them side by side instead of one after the other.
         if coding_status == "complete" and not self._stop():
-            self._stage("marketing", "running")
-            market = await self._marketing_stage()
-            setattr(self, "_marketing_result", market)
-            self._stage("marketing", market["status"], market.get("summary", ""))
+            self._stage("marketing", "running", node="marketing")
+            self._stage("hosting", "running", node="hosting")
+            results = await asyncio.gather(
+                self._marketing_stage(), self._hosting_stage(),
+                return_exceptions=True)
+            market, host = results
 
-            if not self._stop():
-                self._stage("hosting", "running")
-                host = await self._hosting_stage()
-                setattr(self, "_hosting_result", host)
-                self._stage("hosting", host["status"],
-                            host.get("summary", "") or
-                            ("build passed" if host.get("build_ok") else ""))
+            if isinstance(market, BaseException):
+                log.exception("marketing stage crashed", exc_info=market)
+                self.tm.event("warning", {"node": "marketing",
+                                          "message": str(market)[:200]})
+                market = {"status": "failed", "summary": f"marketing crashed: {market}",
+                          "files": []}
+            if isinstance(host, BaseException):
+                log.exception("hosting stage crashed", exc_info=host)
+                self.tm.event("warning", {"node": "hosting",
+                                          "message": str(host)[:200]})
+                host = {"status": "failed", "summary": f"hosting crashed: {host}",
+                        "files": [], "build_ok": None}
+
+            self._marketing_result = market
+            self._hosting_result = host
+            self._stage("marketing", market.get("status", "done"),
+                        market.get("summary", ""), node="marketing")
+            self._stage("hosting", host.get("status", "done"),
+                        host.get("summary", "") or
+                        ("build passed" if host.get("build_ok") else ""),
+                        node="hosting")
         elif coding_status != "complete":
-            self._stage("marketing", "skipped", "coding did not complete")
-            self._stage("hosting", "skipped", "coding did not complete")
+            self._stage("marketing", "skipped", "coding did not complete",
+                        node="marketing")
+            self._stage("hosting", "skipped", "coding did not complete",
+                        node="hosting")
 
         if self._stop():
             return self._finish("stopped",
                                 summary=self.coding_result.get("summary")
                                 or "stopped before review")
 
-        self._stage("lead", "running", "reviewing the finished build")
+        # 4) Project manager reviews the finished build and ships it.
+        self._stage("lead", "running", "reviewing the finished build", node="review")
         review = await self._review()
-        self._stage("lead", "done", f"review: {review.get('verdict')}")
+        self._stage("lead", "done", f"review: {review.get('verdict')}", node="review")
 
         shipped = coding_status == "complete" and review.get("verdict") != "blocked"
         status = "complete" if shipped else ("failed" if coding_status == "failed"

@@ -57,6 +57,25 @@ def test_safe_build_command_whitelist():
         assert not tb._is_safe_build(cmd), cmd
 
 
+def test_normalize_plan_accepts_loose_model_shapes():
+    plan = tb._normalize_plan({
+        "summary": "x",
+        "coding_brief": "y",
+        "stack": "HTML5, CSS / Netlify; GitHub Pages",
+        "milestones": {
+            "a": {"title": "Build", "detail": "index.html"},
+            "b": ["Launch", "write copy"],
+            "c": "Review",
+        },
+    })
+    assert plan["stack"] == ["HTML5", "CSS", "Netlify", "GitHub Pages"]
+    assert plan["milestones"] == [
+        {"title": "Build", "detail": "index.html"},
+        {"title": "Launch", "detail": "write copy"},
+        {"title": "Review", "detail": ""},
+    ]
+
+
 # ------------------------------------------------------------ team config
 
 def _fake_model(ref: str):
@@ -182,8 +201,11 @@ def test_full_team_pipeline_writes_code_marketing_hosting_and_report(monkeypatch
     result = asyncio.run(builder.run())
 
     assert result["status"] == "complete"
-    assert calls == ["team_lead_plan", "team_marketing", "team_hosting",
-                     "team_review"]
+    # Marketing and hosting run concurrently, so only their set is deterministic.
+    assert calls[0] == "team_lead_plan"
+    assert calls[-1] == "team_review"
+    assert set(calls[1:-1]) == {"team_marketing", "team_hosting"}
+    assert len(calls) == 4
     for name in ("index.html", "MARKETING.md", "landing/index.html",
                  "DEPLOYMENT.md", "netlify.toml", "TEAM_REPORT.md"):
         assert os.path.exists(os.path.join(ws, name)), name
@@ -196,6 +218,9 @@ def test_full_team_pipeline_writes_code_marketing_hosting_and_report(monkeypatch
     stages = [e["payload"]["stage"] for e in tm.events
               if e["type"] == "team_stage" and e["payload"]["status"] == "done"]
     assert {"lead", "coding", "marketing", "hosting"}.issubset(set(stages))
+    nodes = {e["payload"].get("node") for e in tm.events
+             if e["type"] == "team_stage"}
+    assert {"plan", "coding", "marketing", "hosting", "review"}.issubset(nodes)
     done = [e for e in tm.events if e["type"] == "done"][-1]
     assert done["payload"]["status"] == "complete"
 

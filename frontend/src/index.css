@@ -546,3 +546,31 @@ body {
   background: #2c313a; border-radius: 6px; border: 2px solid var(--bg);
 }
 ::-webkit-scrollbar-thumb:hover { background: #3a404b; }
+/* ------------------------------------------------------- project blueprint */
+/* Dotted grid behind the node graph. */
+.team-grid {
+  background-image: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.07) 1px,
+    transparent 1px
+  );
+  background-size: 22px 22px;
+  background-position: 0 0;
+}
+
+/* Wires animate while a node on either end is running. */
+@keyframes team-dash {
+  to { stroke-dashoffset: -28; }
+}
+.team-wire-flow {
+  animation: team-dash 0.85s linear infinite;
+}
+
+/* Soft pulse for the node that is currently executing. */
+@keyframes team-pulse {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(1.22); }
+}
+.team-node-running {
+  animation: team-pulse 1.5s ease-in-out infinite;
+}

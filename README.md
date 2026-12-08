@@ -1,7 +1,7 @@
 # NEURAL WEB
 
 **Autonomous AI web research, scraping, extraction & coding-agent platform.**
-Created by **ADITYA BODKE** · v3.2.0 · installable desktop app for Ubuntu/Linux, macOS and Windows
+Created by **ADITYA BODKE** · v3.3.0 · installable desktop app for Ubuntu/Linux, macOS and Windows
 
 NEURAL WEB plans research, searches the web, scrapes pages, extracts structured
 data **with per-field provenance**, verifies claims against multiple sources,
@@ -28,7 +28,7 @@ Installation link for app : https://github.com/Adityabodke1/Neural-web/releases
 | **Quotas** | Per-model token usage, bars, provider-reported quotas where available (OpenRouter credits), manual limits clearly labeled. Never invents limits ("Quota unavailable" instead). |
 | **Benchmarks** | Reproducible real-model tests scored /10 by mechanical validators. Untested capabilities are reported as *untested* — no fake ratings. |
 | **Coding agent** | Inspect → plan → git checkpoint → build with real file/terminal/browser tools → verify → factual summary. 3 permission levels + approval queue. |
-| **Project team** | Several models build one project together: choose a **Project Manager**, **Coding**, **Marketing** and **Hosting/DevOps** model. The lead plans and reviews, coding builds and verifies, marketing writes launch assets, hosting adds deploy config and verifies the build. |
+| **Project team** | Visual Unreal-style blueprint: choose a **Project Manager**, **Coding**, **Marketing** and **Hosting/DevOps** model. The lead plans and reviews, coding builds and verifies, marketing and hosting run **in parallel**, and the lead ships it. Live node graph, per-node inspectors, Fast/Balanced/Deep speed presets, real timeouts. |
 | **Zero trust** | Folder allow-list, OS sandbox (bubblewrap), command policy, SSRF guard, secret redaction, audit log, emergency stop. |
 | **Exports** | JSON / CSV / Excel with source-URL, evidence and verification columns. |
 | **Memory** | SQLite + semantic search (sentence-transformers if installed, hashing embedder otherwise; FAISS if installed, NumPy otherwise). |
@@ -128,21 +128,35 @@ for each role — **Project Manager**, **Coding**, **Marketing** and
 **Hosting/DevOps**. Leave a role on **Auto** to use the default model. Choices
 are saved, so they survive restarts.
 
-Describe the project and press **Build with team**. The run is sequential and
-real:
+The page is a **visual blueprint** like Unreal Engine: a node graph with the
+Project Manager on top, Coding below it, Marketing and Hosting side by side,
+and the Project Manager reviewing at the bottom. Nodes light up live, the wires
+animate while work flows through them, and clicking any node opens an inspector
+with that node's log, model, timing and artifacts.
+
+Pick a **speed preset** before starting:
+
+| Preset | Steps | Use it for |
+|---|---|---|
+| **Fast** | 26 | quick landing pages and small changes |
+| **Balanced** | 48 | normal projects |
+| **Deep** | 90 | larger builds that need more verification |
+
+The run is real:
 
 1. **Project Manager** returns a concrete plan, milestones and briefs.
 2. **Coding** runs the normal sandboxed coding agent, writes files and verifies
    the build with real commands.
-3. **Marketing** writes launch assets (`MARKETING.md`, README pitch, landing
-   copy) without touching the coding model's source files.
-4. **Hosting/DevOps** adds deployment config (Dockerfile, Netlify/Vercel/GitHub
-   Actions, …) and can run one safe build command.
-5. **Project Manager** reviews the output and writes `TEAM_REPORT.md`.
+3. **Marketing** and **Hosting/DevOps** run **concurrently** after coding —
+   marketing writes launch assets (`MARKETING.md`, README pitch, landing copy)
+   and hosting adds deployment config (Dockerfile, Netlify/Vercel/GitHub
+   Actions, …) with at most one safe build command. Both are restricted to
+   launch/deploy paths and never overwrite source files.
+4. **Project Manager** reviews the output and writes `TEAM_REPORT.md`.
 
-Every stage streams live (stage chips, plan, tool calls, commands and
-artifacts). If a stage fails, the run is reported honestly instead of being
-marked complete.
+Every stage streams live. Each model call has a hard timeout and the whole run
+is capped, so a stalled provider cannot leave the task running forever. If a
+stage fails, the run is reported honestly instead of being marked complete.
 
 ### Where the app stores data
 
