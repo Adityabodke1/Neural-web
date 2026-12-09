@@ -105,21 +105,21 @@ function newId(kind: string): string {
 
 const DEFAULT_GRAPH: Graph = {
   nodes: [
-    { id: "plan", kind: "plan", title: "Plan", prompt: "", model: "", x: 24, y: 17 },
+    { id: "plan", kind: "plan", title: "Plan", prompt: "", model: "", x: 32, y: 24 },
     {
-      id: "coding", kind: "coding", title: "Coding", model: "", x: 76, y: 17,
+      id: "coding", kind: "coding", title: "Coding", model: "", x: 76, y: 24,
       prompt: "Build the complete, runnable project in the workspace and verify it with real commands.",
     },
     {
-      id: "marketing", kind: "marketing", title: "Marketing", model: "", x: 24, y: 50,
+      id: "marketing", kind: "marketing", title: "Marketing", model: "", x: 24, y: 60,
       prompt: "Write accurate launch copy, a README pitch and landing content.",
     },
     {
-      id: "hosting", kind: "hosting", title: "Hosting", model: "", x: 76, y: 50,
+      id: "hosting", kind: "hosting", title: "Hosting", model: "", x: 76, y: 60,
       prompt: "Add deployment configuration that fits the detected stack.",
     },
     {
-      id: "review", kind: "review", title: "Review", model: "", x: 50, y: 82,
+      id: "review", kind: "review", title: "Review", model: "", x: 50, y: 88,
       prompt: "Review the finished build and write TEAM_REPORT.md.",
     },
   ],
@@ -296,7 +296,10 @@ export default function Team() {
   const esRef = useRef<EventSource | null>(null);
   const taskRef = useRef<number | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
+  const briefRef = useRef<HTMLTextAreaElement | null>(null);
   const [canvasSize, setCanvasSize] = useState({ w: 1000, h: 600 });
+  const [nodeSizes, setNodeSizes] = useState<Record<string, { w: number; h: number }>>({});
+  const nodeKey = graph.nodes.map((n) => n.id).join("|");
 
   useEffect(() => {
     let alive = true;
@@ -318,6 +321,34 @@ export default function Team() {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  // Track each card's real size so wires stay glued to the handles while a
+  // node grows (prompt editor, long output) or shrinks.
+  useEffect(() => {
+    const root = canvasRef.current;
+    if (!root || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      setNodeSizes((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const entry of entries) {
+          const el = entry.target as HTMLElement;
+          const id = el.dataset.nodeId;
+          if (!id) continue;
+          const w = el.offsetWidth;
+          const h = el.offsetHeight;
+          const cur = next[id];
+          if (!cur || Math.abs(cur.w - w) > 0.5 || Math.abs(cur.h - h) > 0.5) {
+            next[id] = { w, h };
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    });
+    root.querySelectorAll<HTMLElement>("[data-node-id]").forEach((el) => ro.observe(el));
+    return () => ro.disconnect();
+  }, [nodeKey, editing]);
 
   useEffect(() => {
     try {
@@ -437,6 +468,10 @@ export default function Team() {
   function deleteNode(id: string) {
     if (running) return;
     const node = graph.nodes.find((n) => n.id === id);
+    if (node?.kind === "plan") {
+      setErr("The Plan node is the permanent project brief. Clear its prompt instead of deleting it.");
+      return;
+    }
     setGraph((g) => ({
       nodes: g.nodes.filter((n) => n.id !== id),
       edges: g.edges.filter((e) => e.from !== id && e.to !== id),
@@ -496,12 +531,13 @@ export default function Team() {
 
   function clearGraph() {
     if (running) return;
-    setGraph({ nodes: [], edges: [] });
-    setStates({});
-    setSelected(null);
+    const plan = graph.nodes.find((n) => n.kind === "plan");
+    setGraph({ nodes: plan ? [{ ...plan }] : [], edges: [] });
+    setStates(plan ? { [plan.id]: { status: "pending", detail: "", model: "" } } : {});
+    setSelected(plan?.id ?? null);
     setEditing(null);
     setFilter("all");
-    pushLog("output", "canvas cleared");
+    pushLog("output", plan ? "canvas cleared · the project brief stays" : "canvas cleared");
   }
 
   // ------------------------------------------------ pointer / menu
@@ -613,14 +649,22 @@ export default function Team() {
   }
 
   const speedSteps = SPEEDS.find((s) => s.id === speed)?.steps ?? 48;
+  const planNode = graph.nodes.find((n) => n.kind === "plan") || null;
   const planPrompt = useMemo(() => {
-    const plan = graph.nodes.find((n) => n.kind === "plan");
-    if (plan) return plan.prompt.trim();   // the Plan node is the project brief
+    if (planNode) return planNode.prompt.trim();   // the Plan node is the project brief
     const roots = graph.nodes.filter(
       (n) => !graph.edges.some((e) => e.to === n.id) && n.prompt.trim()
     );
     return roots[0]?.prompt.trim() || "";
-  }, [graph]);
+  }, [graph, planNode]);
+
+  function focusBrief(selectAll = false) {
+    const el = briefRef.current;
+    if (!el) return;
+    if (planNode) setSelected(planNode.id);
+    el.focus();
+    if (selectAll) el.select();
+  }
 
   function attachStream(taskId: number, session: string, resumed = false) {
     esRef.current?.close();
@@ -849,8 +893,13 @@ export default function Team() {
   const logs = filter === "all" ? log : log.filter((l) => l.node === filter);
   const selectedNode = graph.nodes.find((n) => n.id === selected) || null;
 
-  const halfWidth = (n: GraphNode) => (editing === n.id ? 143 : 110) + 1;
-  const halfHeight = (n: GraphNode) => (editing === n.id ? 110 : 52);
+  const widthFor = (n: GraphNode) =>
+    n.kind === "plan"
+      ? (editing === n.id ? 316 : 280)
+      : (editing === n.id ? 286 : 220);
+  const halfWidth = (n: GraphNode) => (nodeSizes[n.id]?.w ?? widthFor(n)) / 2 + 1;
+  const halfHeight = (n: GraphNode) =>
+    (nodeSizes[n.id]?.h ?? (editing === n.id ? 110 : 84)) / 2;
 
   // Anchor wires on the side of each node that faces its partner so a
   // backwards edge (right-to-left) curves cleanly instead of looping around
@@ -915,12 +964,12 @@ export default function Team() {
   // ------------------------------------------------ render
 
   return (
-    <div className="flex h-[calc(100vh-52px)] min-h-[540px] flex-col gap-3">
+    <div className="flex h-[calc(100vh-52px)] min-h-[660px] flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <div className="mr-auto">
           <h1 className="text-xl font-bold" style={{ color: "var(--text)" }}>Project graph</h1>
           <p className="text-xs" style={{ color: "var(--faint)" }}>
-            Right-click the canvas to add node · right-click a node to delete · double-click to edit its prompt
+            Right-click the canvas to add node · right-click a node to delete · right-click the brief to rewrite it · double-click to edit a node
           </p>
         </div>
         <select
@@ -978,7 +1027,7 @@ export default function Team() {
       {err && <div className="panel p-2 text-xs" style={{ color: "var(--err)" }}>{err}</div>}
 
       <div
-        className="relative min-h-[260px] flex-1 rounded-xl border"
+        className="relative min-h-[380px] flex-1 rounded-xl border"
         style={{
           borderColor: "var(--border)",
           background: "var(--panel)",
@@ -1109,13 +1158,13 @@ export default function Team() {
                     }
                   }}
                   onContextMenu={(e) => openNodeMenu(e, n.id)}
-                  className={`absolute z-10 -translate-x-1/2 -translate-y-1/2 rounded-xl border text-left shadow-lg ${
+                  className={`team-node absolute z-10 -translate-x-1/2 -translate-y-1/2 select-none rounded-xl border text-left shadow-lg ${
                     st.status === "running" ? "team-node-running" : ""
                   }`}
                   style={{
                     left: `${n.x}%`,
                     top: `${n.y}%`,
-                    width: isEdit ? 286 : 220,
+                    width: widthFor(n),
                     background: c.bg,
                     borderColor: c.bd,
                     boxShadow: isSel ? `0 0 0 2px ${c.fg}, 0 10px 28px rgba(0,0,0,0.45)` : "0 10px 28px rgba(0,0,0,0.45)",
@@ -1168,6 +1217,8 @@ export default function Team() {
                           <select
                             className="input mt-0.5 w-full text-[11px]"
                             value={n.kind}
+                            disabled={running || n.kind === "plan"}
+                            title={n.kind === "plan" ? "The Plan node is the permanent project brief" : undefined}
                             onChange={(e) => updateNode(n.id, { kind: e.target.value as NodeKind })}
                           >
                             {KINDS.map((k) => <option key={k} value={k}>{KIND_META[k].label}</option>)}
@@ -1201,19 +1252,76 @@ export default function Team() {
                             ? "Describe the project you want built…"
                             : "Instructions for this node…"}
                           onChange={(e) => updateNode(n.id, { prompt: e.target.value })}
+                          ref={n.kind === "plan" ? briefRef : undefined}
+                          onContextMenu={(e) => {
+                            if (n.kind !== "plan") return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            e.currentTarget.focus();
+                            e.currentTarget.select();
+                          }}
                         />
                       </label>
                       <div className="flex items-center gap-1.5 pt-0.5">
                         <button className="btn btn-primary text-[11px]" onClick={() => setEditing(null)}>
                           Done
                         </button>
-                        <button className="btn text-[11px]" onClick={() => deleteNode(n.id)} disabled={running}>
-                          Delete
-                        </button>
+                        {n.kind !== "plan" && (
+                          <button className="btn text-[11px]" onClick={() => deleteNode(n.id)} disabled={running}>
+                            Delete
+                          </button>
+                        )}
                         <span className="ml-auto text-[9px]" style={{ color: "var(--faint)" }}>
                           saved automatically
                         </span>
                       </div>
+                    </div>
+                  ) : n.kind === "plan" ? (
+                    <div
+                      className="space-y-1.5 px-3 pb-2 pt-1"
+                      onPointerDown={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span className="mr-auto text-[8px] uppercase tracking-wider" style={{ color: "var(--faint)" }}>
+                          Input · project brief
+                        </span>
+                        <span className="text-[9px]" style={{ color: "var(--faint)" }}>
+                          {n.prompt.trim().length}
+                        </span>
+                        <button
+                          className="btn btn-primary px-1.5 py-0.5 text-[9px]"
+                          disabled={running || !ws || planPrompt.length < 3}
+                          title={!ws ? "Choose a workspace first" : planPrompt.length < 3 ? "Write the brief first" : "Run the graph"}
+                          onClick={(e) => { e.stopPropagation(); void start(); }}
+                        >
+                          ▶ Run
+                        </button>
+                      </div>
+                      <textarea
+                        ref={briefRef}
+                        className="input team-brief w-full resize-none text-[11px] leading-snug"
+                        rows={canvasSize.h >= 520 ? 3 : 2}
+                        value={n.prompt}
+                        placeholder="Write the project brief…"
+                        disabled={running}
+                        title="Right-click to select the whole brief"
+                        onChange={(e) => updateNode(n.id, { prompt: e.target.value })}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          e.currentTarget.focus();
+                          e.currentTarget.select();
+                        }}
+                      />
+                      {st.status !== "pending" && st.detail && (
+                        <div className="rounded-md border px-1.5 py-1" style={{ borderColor: "var(--border)", background: "rgba(0,0,0,0.18)" }}>
+                          <div className="text-[8px] uppercase tracking-wider" style={{ color: "var(--faint)" }}>Output</div>
+                          <div className="line-clamp-2 text-[10px] leading-tight" style={{ color: c.fg }}>
+                            {st.detail}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="px-3 pb-2 pt-1">
@@ -1321,10 +1429,22 @@ export default function Team() {
                 {graph.nodes.find((n) => n.id === menu.nodeId)?.title || "Node"}
               </div>
               <MenuItem label="Edit node" onClick={() => { setSelected(menu.nodeId!); setEditing(menu.nodeId!); setMenu(null); }} />
+              {graph.nodes.find((n) => n.id === menu.nodeId)?.kind === "plan" && (
+                <MenuItem label="Rewrite brief" onClick={() => { setMenu(null); focusBrief(true); }} />
+              )}
               <MenuItem label="Duplicate node" onClick={() => { duplicateNode(menu.nodeId!); setMenu(null); }} />
               <MenuItem label="Connect to…" onClick={() => { setLinkFrom(menu.nodeId!); setMenu(null); pushLog("output", "click another node to connect it"); }} />
               <div className="my-1 border-t" style={{ borderColor: "var(--border)" }} />
-              <MenuItem label="Delete node" danger onClick={() => { deleteNode(menu.nodeId!); setMenu(null); }} />
+              {graph.nodes.find((n) => n.id === menu.nodeId)?.kind === "plan" ? (
+                <MenuItem label="Clear brief" danger onClick={() => {
+                  const id = menu.nodeId!;
+                  updateNode(id, { prompt: "" });
+                  setMenu(null);
+                  pushLog("output", "cleared the project brief");
+                }} />
+              ) : (
+                <MenuItem label="Delete node" danger onClick={() => { deleteNode(menu.nodeId!); setMenu(null); }} />
+              )}
             </>
           ) : (
             <>

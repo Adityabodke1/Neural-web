@@ -566,11 +566,68 @@ body {
   animation: team-dash 0.9s linear infinite;
 }
 
-/* Soft pulse for the node that is currently executing. */
-@keyframes team-pulse {
-  0%, 100% { filter: brightness(1); }
-  50% { filter: brightness(1.22); }
+/* Cards never select their own text while being dragged. Inputs stay editable. */
+.team-node {
+  user-select: none;
+  -webkit-user-select: none;
+  transition: box-shadow 0.18s ease;
+  animation: team-node-in 0.18s ease-out both;
 }
-.team-node-running {
-  animation: team-pulse 1.5s ease-in-out infinite;
+.team-node input,
+.team-node textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.team-node::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  box-shadow: 0 0 0 1px rgba(139, 157, 255, 0.42),
+    0 0 22px rgba(139, 157, 255, 0.14);
+  transition: opacity 0.18s ease;
+}
+.team-node:hover::before {
+  opacity: 1;
+}
+
+/* Running glow: opacity only, so it stays on the compositor. */
+@keyframes team-node-glow {
+  0%, 100% { opacity: 0.28; }
+  50% { opacity: 1; }
+}
+.team-node-running::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: 0 0 0 1px rgba(139, 157, 255, 0.6),
+    0 0 26px rgba(139, 157, 255, 0.26);
+  animation: team-node-glow 2s ease-in-out infinite;
+  will-change: opacity;
+}
+
+@keyframes team-node-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.team-brief {
+  background-color: rgba(0, 0, 0, 0.22);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .team-wire-flow,
+  .team-node,
+  .team-node-running::after {
+    animation: none !important;
+  }
+  .team-node,
+  .team-node::before,
+  .team-node-running::after {
+    transition: none !important;
+  }
 }
