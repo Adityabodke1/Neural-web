@@ -560,10 +560,10 @@ body {
 
 /* Wires animate while a node on either end is running. */
 @keyframes team-dash {
-  to { stroke-dashoffset: -28; }
+  to { stroke-dashoffset: -23; }
 }
 .team-wire-flow {
-  animation: team-dash 0.85s linear infinite;
+  animation: team-dash 0.9s linear infinite;
 }
 
 /* Soft pulse for the node that is currently executing. */

@@ -232,6 +232,42 @@ function loadGraph(): Graph {
   };
 }
 
+interface StoredRun {
+  taskId: number;
+  session: string;
+  workspace: string;
+  startedAt: number;
+  seenDone?: boolean;
+}
+interface TaskRow {
+  id: number;
+  prompt: string;
+  workspace: string;
+  status: string;
+  summary?: string | null;
+  progress?: Record<string, unknown>;
+}
+const RUN_KEY = "nw.team.run.v1";
+function readRun(): StoredRun | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(RUN_KEY) || "null");
+    if (v && Number.isFinite(v.taskId) && typeof v.session === "string") {
+      return v as StoredRun;
+    }
+  } catch {
+    /* ignore corrupt local storage */
+  }
+  return null;
+}
+function writeRun(run: StoredRun | null): void {
+  try {
+    if (run) localStorage.setItem(RUN_KEY, JSON.stringify(run));
+    else localStorage.removeItem(RUN_KEY);
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
 // ---------------------------------------------------------------- page
 
 export default function Team() {
@@ -240,7 +276,6 @@ export default function Team() {
   const [meta, setMeta] = useState<TeamMeta | null>(null);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [ws, setWs] = useState(getWorkspace());
-  const [prompt, setPrompt] = useState("");
   const [speed, setSpeed] = useState<SpeedId>("fast");
   const [running, setRunning] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
@@ -261,11 +296,27 @@ export default function Team() {
   const esRef = useRef<EventSource | null>(null);
   const taskRef = useRef<number | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
+  const [canvasSize, setCanvasSize] = useState({ w: 1000, h: 600 });
 
   useEffect(() => {
-    load();
-    return () => esRef.current?.close();
+    let alive = true;
+    load().finally(() => { if (alive) resumeRun(); });
+    return () => {
+      alive = false;
+      esRef.current?.close();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const box = entries[0]?.contentRect;
+      if (box) setCanvasSize({ w: Math.max(1, box.width), h: Math.max(1, box.height) });
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
   }, []);
 
   useEffect(() => {
@@ -571,6 +622,144 @@ export default function Team() {
     return roots[0]?.prompt.trim() || "";
   }, [graph]);
 
+  function attachStream(taskId: number, session: string, resumed = false) {
+    esRef.current?.close();
+    const es = new EventSource(`/api/research/${session}/events`);
+    esRef.current = es;
+    let sawEvent = false;
+    es.onmessage = (m) => {
+      sawEvent = true;
+      const msg = JSON.parse(m.data);
+      const p = (msg.payload || {}) as Record<string, unknown>;
+      const nodeId = String(p.node || codingRef.current || runningNodeRef.current || "");
+      if (msg.type === "team_stage") {
+        const id = String(p.node || "");
+        if (!id) return;
+        const status = (p.status as StageStatus) || "pending";
+        const kind = String(p.kind || p.stage || "");
+        if (status === "running") {
+          runningNodeRef.current = id;
+          if (kind === "coding") codingRef.current = id;
+        }
+        if (status === "done" || status === "failed" || status === "skipped") {
+          if (runningNodeRef.current === id) runningNodeRef.current = null;
+          if (codingRef.current === id) codingRef.current = null;
+        }
+        setStates((prev) => {
+          const cur = prev[id] || { status: "pending", detail: "", model: "" };
+          return {
+            ...prev,
+            [id]: {
+              status,
+              detail: String(p.detail || cur.detail || ""),
+              model: String(p.model || cur.model || ""),
+              elapsedMs: typeof p.elapsed_ms === "number" ? (p.elapsed_ms as number) : cur.elapsedMs,
+            },
+          };
+        });
+        const label = String(p.label || nodeTitle(id));
+        if (status === "running") pushLog(id, `◆ ${label} · ${shortRef(String(p.model || ""))} working…`);
+        else if (status === "done") pushLog(id, `✔ ${label} done${p.detail ? ` — ${p.detail}` : ""}`);
+        else if (status === "failed") pushLog(id, `✖ ${label} failed${p.detail ? ` — ${p.detail}` : ""}`);
+        else if (status === "skipped") pushLog(id, `· ${label} skipped${p.detail ? ` — ${p.detail}` : ""}`);
+      } else if (msg.type === "team_plan" && p.summary) {
+        pushLog(nodeId || "output", `plan: ${p.project_name || "project"} — ${p.summary}`);
+      } else if (msg.type === "team_files" && Array.isArray(p.files)) {
+        const list = (p.files as unknown[]).map(String);
+        pushLog(nodeId || "output", `+ ${list.join(", ")}`);
+      } else if (msg.type === "note" && p.text) {
+        pushLog(nodeId || "output", `» ${String(p.text).trim()}`);
+      } else if (msg.type === "tool" && p.tool) {
+        const args = (p.args || {}) as Record<string, unknown>;
+        const target = args.path ?? args.command ?? args.name ?? "";
+        pushLog(nodeId || "output",
+          `· ${VERB[String(p.tool)] || p.tool} ${String(target).slice(0, 90)}`.trim());
+      } else if (msg.type === "command" && p.command) {
+        pushLog(nodeId || "output",
+          `$ ${p.command}${p.exit_code !== undefined && p.exit_code !== null ? `   exit=${p.exit_code}` : ""}`);
+      } else if (msg.type === "stage_done" && p.status) {
+        pushLog(nodeId || "output", `✔ coding stage: ${p.status}`);
+      } else if (msg.type === "warning" && p.message) {
+        pushLog(nodeId || "output", `⚠ ${String(p.message)}`);
+      } else if (msg.type === "error" && p.message) {
+        pushLog(nodeId || "output", `[ERROR] ${String(p.message)}`);
+      } else if (msg.type === "done") {
+        if (p.summary) {
+          setSummary(String(p.summary));
+          pushLog("output", String(p.summary));
+        }
+        pushLog("output", `■ run ${p.status}`);
+        const rec = readRun();
+        if (rec && rec.taskId === taskId) writeRun({ ...rec, seenDone: true });
+        es.close();
+        esRef.current = null;
+        runningNodeRef.current = null;
+        codingRef.current = null;
+        setRunning(false);
+      }
+    };
+    es.onerror = () => {
+      es.close();
+      esRef.current = null;
+      runningNodeRef.current = null;
+      codingRef.current = null;
+      setRunning(false);
+      if (resumed && !sawEvent) {
+        const rec = readRun();
+        if (rec && rec.taskId === taskId) writeRun({ ...rec, seenDone: true });
+        pushLog("output", "⚠ previous run history is no longer available");
+      } else {
+        pushLog("output", "⚠ live stream closed");
+      }
+    };
+  }
+
+  async function resumeRun() {
+    const rec = readRun();
+    if (!rec || rec.seenDone) return;
+    if (Date.now() - rec.startedAt > 12 * 60 * 60 * 1000) {
+      writeRun({ ...rec, seenDone: true });
+      return;
+    }
+    let task: TaskRow;
+    try {
+      task = await api.get<TaskRow>(`/computer/tasks/${rec.taskId}`);
+    } catch {
+      writeRun(null);
+      return;
+    }
+    if (!String(task.prompt || "").startsWith("[team]")) {
+      writeRun(null);
+      return;
+    }
+    taskRef.current = task.id;
+    if (task.workspace) {
+      setWs(task.workspace);
+      setWorkspace(task.workspace);
+    }
+    setLog([]);
+    setSummary("");
+    setFilter("all");
+    runningNodeRef.current = null;
+    codingRef.current = null;
+    setStates(emptyStates(graph));
+    if (!task.progress) {
+      // Backend restarted: no live event history, but keep the final summary.
+      setRunning(false);
+      writeRun({ ...rec, seenDone: true });
+      if (task.summary) {
+        setSummary(task.summary);
+        pushLog("output", task.summary);
+      }
+      pushLog("output", `■ previous run #${task.id} ${task.status}`);
+      return;
+    }
+    const active = task.status === "running" || task.status === "queued";
+    setRunning(active);
+    pushLog("output", `↻ resumed run #${task.id}${active ? " · still running" : ` · ${task.status}`}`);
+    attachStream(task.id, rec.session, true);
+  }
+
   async function start() {
     setErr("");
     if (!ws) {
@@ -608,85 +797,14 @@ export default function Team() {
         }
       );
       taskRef.current = res.task_id;
+      writeRun({
+        taskId: res.task_id,
+        session: res.progress_session,
+        workspace: ws,
+        startedAt: Date.now(),
+      });
       pushLog("output", `run #${res.task_id} started · ${graph.nodes.length} nodes · ${speedSteps} steps`);
-      const es = new EventSource(`/api/research/${res.progress_session}/events`);
-      esRef.current = es;
-      es.onmessage = (m) => {
-        const msg = JSON.parse(m.data);
-        const p = (msg.payload || {}) as Record<string, unknown>;
-        const nodeId = String(p.node || codingRef.current || runningNodeRef.current || "");
-        if (msg.type === "team_stage") {
-          const id = String(p.node || "");
-          if (!id) return;
-          const status = (p.status as StageStatus) || "pending";
-          const kind = String(p.kind || p.stage || "");
-          if (status === "running") {
-            runningNodeRef.current = id;
-            if (kind === "coding") codingRef.current = id;
-          }
-          if (status === "done" || status === "failed" || status === "skipped") {
-            if (runningNodeRef.current === id) runningNodeRef.current = null;
-            if (codingRef.current === id) codingRef.current = null;
-          }
-          setStates((prev) => {
-            const cur = prev[id] || { status: "pending", detail: "", model: "" };
-            return {
-              ...prev,
-              [id]: {
-                status,
-                detail: String(p.detail || cur.detail || ""),
-                model: String(p.model || cur.model || ""),
-                elapsedMs: typeof p.elapsed_ms === "number" ? (p.elapsed_ms as number) : cur.elapsedMs,
-              },
-            };
-          });
-          const label = String(p.label || nodeTitle(id));
-          if (status === "running") pushLog(id, `◆ ${label} · ${shortRef(String(p.model || ""))} working…`);
-          else if (status === "done") pushLog(id, `✔ ${label} done${p.detail ? ` — ${p.detail}` : ""}`);
-          else if (status === "failed") pushLog(id, `✖ ${label} failed${p.detail ? ` — ${p.detail}` : ""}`);
-          else if (status === "skipped") pushLog(id, `· ${label} skipped${p.detail ? ` — ${p.detail}` : ""}`);
-        } else if (msg.type === "team_plan" && p.summary) {
-          pushLog(nodeId || "output", `plan: ${p.project_name || "project"} — ${p.summary}`);
-        } else if (msg.type === "team_files" && Array.isArray(p.files)) {
-          const list = (p.files as unknown[]).map(String);
-          pushLog(nodeId || "output", `+ ${list.join(", ")}`);
-        } else if (msg.type === "note" && p.text) {
-          pushLog(nodeId || "output", `» ${String(p.text).trim()}`);
-        } else if (msg.type === "tool" && p.tool) {
-          const args = (p.args || {}) as Record<string, unknown>;
-          const target = args.path ?? args.command ?? args.name ?? "";
-          pushLog(nodeId || "output",
-            `· ${VERB[String(p.tool)] || p.tool} ${String(target).slice(0, 90)}`.trim());
-        } else if (msg.type === "command" && p.command) {
-          pushLog(nodeId || "output",
-            `$ ${p.command}${p.exit_code !== undefined && p.exit_code !== null ? `   exit=${p.exit_code}` : ""}`);
-        } else if (msg.type === "stage_done" && p.status) {
-          pushLog(nodeId || "output", `✔ coding stage: ${p.status}`);
-        } else if (msg.type === "warning" && p.message) {
-          pushLog(nodeId || "output", `⚠ ${String(p.message)}`);
-        } else if (msg.type === "error" && p.message) {
-          pushLog(nodeId || "output", `[ERROR] ${String(p.message)}`);
-        } else if (msg.type === "done") {
-          if (p.summary) {
-            setSummary(String(p.summary));
-            pushLog("output", String(p.summary));
-          }
-          pushLog("output", `■ run ${p.status}`);
-          es.close();
-          esRef.current = null;
-          runningNodeRef.current = null;
-          codingRef.current = null;
-          setRunning(false);
-        }
-      };
-      es.onerror = () => {
-        es.close();
-        esRef.current = null;
-        runningNodeRef.current = null;
-        codingRef.current = null;
-        setRunning(false);
-        pushLog("output", "⚠ live stream closed");
-      };
+      attachStream(res.task_id, res.progress_session);
     } catch (e) {
       setErr(String(e));
       setRunning(false);
@@ -701,6 +819,8 @@ export default function Team() {
     runningNodeRef.current = null;
     codingRef.current = null;
     setRunning(false);
+    const rec = readRun();
+    if (rec) writeRun({ ...rec, seenDone: true });
     if (id) {
       try {
         await api.post(`/research/code-${id}/stop`);
@@ -729,11 +849,68 @@ export default function Team() {
   const logs = filter === "all" ? log : log.filter((l) => l.node === filter);
   const selectedNode = graph.nodes.find((n) => n.id === selected) || null;
 
+  const halfWidth = (n: GraphNode) => (editing === n.id ? 143 : 110) + 1;
+  const halfHeight = (n: GraphNode) => (editing === n.id ? 110 : 52);
+
+  // Anchor wires on the side of each node that faces its partner so a
+  // backwards edge (right-to-left) curves cleanly instead of looping around
+  // the outside of the canvas.
+  function wirePath(a: GraphNode, b: GraphNode): {
+    sx: number; sy: number; tx: number; ty: number; d: string;
+  } {
+    const acx = (a.x / 100) * canvasSize.w;
+    const acy = (a.y / 100) * canvasSize.h;
+    const bcx = (b.x / 100) * canvasSize.w;
+    const bcy = (b.y / 100) * canvasSize.h;
+    const dx = bcx - acx;
+    const dy = bcy - acy;
+    if (Math.abs(dx) >= 48) {
+      const dir = dx >= 0 ? 1 : -1;
+      const sx = acx + dir * halfWidth(a);
+      const sy = acy;
+      const tx = bcx - dir * halfWidth(b);
+      const ty = bcy;
+      const bend = Math.max(30, Math.abs(tx - sx) * 0.45);
+      return {
+        sx, sy, tx, ty,
+        d: `M ${sx} ${sy} C ${sx + dir * bend} ${sy}, ${tx - dir * bend} ${ty}, ${tx} ${ty}`,
+      };
+    }
+    const gap = Math.abs(dy) - halfHeight(a) - halfHeight(b);
+    if (gap >= 48) {
+      const dir = dy >= 0 ? 1 : -1;
+      const sx = acx;
+      const sy = acy + dir * halfHeight(a);
+      const tx = bcx;
+      const ty = bcy - dir * halfHeight(b);
+      const bend = Math.max(30, Math.abs(ty - sy) * 0.5);
+      return {
+        sx, sy, tx, ty,
+        d: `M ${sx} ${sy} C ${sx} ${sy + dir * bend}, ${tx} ${ty - dir * bend}, ${tx} ${ty}`,
+      };
+    }
+    // Nodes are stacked too closely for a short vertical hop: bow the wire
+    // out around the right edge so it stays visible between the two cards.
+    const sx = acx + halfWidth(a);
+    const sy = acy;
+    const tx = bcx + halfWidth(b);
+    const ty = bcy;
+    const bend = Math.max(42, Math.abs(ty - sy) * 0.4);
+    return {
+      sx, sy, tx, ty,
+      d: `M ${sx} ${sy} C ${sx + bend} ${sy}, ${tx + bend} ${ty}, ${tx} ${ty}`,
+    };
+  }
+
   const wires = graph.edges.map((e) => {
     const a = graph.nodes.find((n) => n.id === e.from);
     const b = graph.nodes.find((n) => n.id === e.to);
-    return a && b ? { edge: e, a, b } : null;
-  }).filter(Boolean) as { edge: GraphEdge; a: GraphNode; b: GraphNode }[];
+    if (!a || !b) return null;
+    return { edge: e, a, b, ...wirePath(a, b) };
+  }).filter(Boolean) as {
+    edge: GraphEdge; a: GraphNode; b: GraphNode;
+    sx: number; sy: number; tx: number; ty: number; d: string;
+  }[];
 
   // ------------------------------------------------ render
 
@@ -821,17 +998,11 @@ export default function Team() {
           >
             <svg
               className="absolute inset-0 h-full w-full"
-              viewBox="0 0 1000 1000"
+              viewBox={`0 0 ${canvasSize.w} ${canvasSize.h}`}
               preserveAspectRatio="none"
               style={{ pointerEvents: "none" }}
             >
-              {wires.map(({ edge, a, b }) => {
-                const sx = a.x * 10;
-                const sy = a.y * 10;
-                const tx = b.x * 10;
-                const ty = b.y * 10;
-                const mid = (sy + ty) / 2;
-                const d = `M ${sx} ${sy} C ${sx} ${mid}, ${tx} ${mid}, ${tx} ${ty}`;
+              {wires.map(({ edge, a, b, d }) => {
                 const src = states[a.id]?.status || "pending";
                 const dst = states[b.id]?.status || "pending";
                 const color = STATUS_COLOR[dst].fg;
@@ -842,20 +1013,24 @@ export default function Team() {
                       d={d}
                       fill="none"
                       stroke={color}
-                      strokeWidth={flowing ? 6 : 4}
-                      strokeOpacity={flowing ? 0.16 : 0.08}
-                      vectorEffect="non-scaling-stroke"
-                    />
-                    <path
-                      d={d}
-                      fill="none"
-                      stroke={color}
                       strokeWidth={2}
-                      strokeOpacity={dst === "pending" ? 0.35 : 0.8}
-                      strokeDasharray={flowing ? "7 7" : undefined}
-                      className={flowing ? "team-wire-flow" : undefined}
+                      strokeOpacity={dst === "pending" ? 0.28 : 0.72}
+                      strokeLinecap="round"
                       vectorEffect="non-scaling-stroke"
                     />
+                    {flowing && (
+                      <path
+                        d={d}
+                        fill="none"
+                        stroke={color}
+                        strokeWidth={3}
+                        strokeOpacity={0.95}
+                        strokeLinecap="round"
+                        strokeDasharray="1.5 10"
+                        className="team-wire-flow"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    )}
                     <path
                       d={d}
                       fill="none"
@@ -872,17 +1047,31 @@ export default function Team() {
               {connectRef.current && connectPos && (() => {
                 const a = graph.nodes.find((n) => n.id === connectRef.current);
                 if (!a) return null;
-                const sx = a.x * 10;
-                const sy = a.y * 10;
-                const tx = connectPos.x * 10;
-                const ty = connectPos.y * 10;
+                const acx = (a.x / 100) * canvasSize.w;
+                const acy = (a.y / 100) * canvasSize.h;
+                const tx = (connectPos.x / 100) * canvasSize.w;
+                const ty = (connectPos.y / 100) * canvasSize.h;
+                const dx = tx - acx;
+                let d: string;
+                if (Math.abs(dx) >= 48) {
+                  const dir = dx >= 0 ? 1 : -1;
+                  const sx = acx + dir * halfWidth(a);
+                  const bend = Math.max(30, Math.abs(tx - sx) * 0.45);
+                  d = `M ${sx} ${acy} C ${sx + dir * bend} ${acy}, ${tx - dir * bend} ${ty}, ${tx} ${ty}`;
+                } else {
+                  const dir = ty >= acy ? 1 : -1;
+                  const sy = acy + dir * halfHeight(a);
+                  const bend = Math.max(30, Math.abs(ty - sy) * 0.5);
+                  d = `M ${acx} ${sy} C ${acx} ${sy + dir * bend}, ${tx} ${ty - dir * bend}, ${tx} ${ty}`;
+                }
                 return (
                   <path
-                    d={`M ${sx} ${sy} C ${sx} ${(sy + ty) / 2}, ${tx} ${(sy + ty) / 2}, ${tx} ${ty}`}
+                    d={d}
                     fill="none"
                     stroke="var(--accent)"
                     strokeWidth={2}
                     strokeDasharray="5 5"
+                    strokeLinecap="round"
                     vectorEffect="non-scaling-stroke"
                   />
                 );
@@ -1029,7 +1218,7 @@ export default function Team() {
                   ) : (
                     <div className="px-3 pb-2 pt-1">
                       <div
-                        className="line-clamp-1 text-[10px] leading-tight"
+                        className={`${canvasSize.h > 340 ? "line-clamp-2" : "line-clamp-1"} text-[10px] leading-tight`}
                         style={{ color: st.status !== "pending" && st.detail ? c.fg : n.prompt.trim() ? "var(--muted)" : "var(--faint)" }}
                       >
                         {st.status !== "pending" && st.detail
