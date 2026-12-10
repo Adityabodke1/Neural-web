@@ -43,7 +43,7 @@ const NAV: { section: string; items: { to: string; label: string }[] }[] = [
   },
 ];
 
-const VERSION = "v3.4.2";
+const VERSION = "v3.4.3";
 
 function TitleBar() {
   if (!isDesktop) return null;

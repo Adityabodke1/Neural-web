@@ -61,6 +61,22 @@ interface Folder {
   os: string;
   active: boolean;
 }
+interface OutputFile {
+  path: string;
+  name: string;
+  size: number;
+}
+interface OutputManifest {
+  workspace: string;
+  entries: OutputFile[];
+  sources: OutputFile[];
+  primary_entry: string | null;
+  primary_source: string | null;
+  file_count: number;
+  updated_at: string | null;
+  empty: boolean;
+}
+type OutputTab = "preview" | "code" | "log";
 
 // ---------------------------------------------------------------- constants
 
@@ -105,21 +121,21 @@ function newId(kind: string): string {
 
 const DEFAULT_GRAPH: Graph = {
   nodes: [
-    { id: "plan", kind: "plan", title: "Plan", prompt: "", model: "", x: 32, y: 24 },
+    { id: "plan", kind: "plan", title: "Plan", prompt: "", model: "", x: 21, y: 50 },
     {
-      id: "coding", kind: "coding", title: "Coding", model: "", x: 76, y: 24,
+      id: "coding", kind: "coding", title: "Coding", model: "", x: 55.5, y: 22,
       prompt: "Build the complete, runnable project in the workspace and verify it with real commands.",
     },
     {
-      id: "marketing", kind: "marketing", title: "Marketing", model: "", x: 24, y: 60,
+      id: "marketing", kind: "marketing", title: "Marketing", model: "", x: 55.5, y: 70,
       prompt: "Write accurate launch copy, a README pitch and landing content.",
     },
     {
-      id: "hosting", kind: "hosting", title: "Hosting", model: "", x: 76, y: 60,
+      id: "hosting", kind: "hosting", title: "Hosting", model: "", x: 84, y: 22,
       prompt: "Add deployment configuration that fits the detected stack.",
     },
     {
-      id: "review", kind: "review", title: "Review", model: "", x: 50, y: 88,
+      id: "review", kind: "review", title: "Review", model: "", x: 84, y: 70,
       prompt: "Review the finished build and write TEAM_REPORT.md.",
     },
   ],
@@ -286,6 +302,17 @@ export default function Team() {
   const [filter, setFilter] = useState<string>("all");
   const [summary, setSummary] = useState("");
   const [err, setErr] = useState("");
+  const [outTab, setOutTab] = useState<OutputTab>("preview");
+  const [manifest, setManifest] = useState<OutputManifest | null>(null);
+  const [outTaskId, setOutTaskId] = useState<number | null>(null);
+  const [outLoading, setOutLoading] = useState(false);
+  const [entryRel, setEntryRel] = useState("");
+  const [sourceRel, setSourceRel] = useState("");
+  const [sourceCode, setSourceCode] = useState("");
+  const [sourceLoading, setSourceLoading] = useState(false);
+  const [previewNonce, setPreviewNonce] = useState(0);
+  const [split, setSplit] = useState(40);
+  const splitRef = useRef<HTMLDivElement>(null);
 
   const canvasRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ id: string; dx: number; dy: number } | null>(null);
@@ -644,6 +671,60 @@ export default function Team() {
     setLog((prev) => [...prev.slice(-799), { node, text }]);
   }
 
+  // Drag the divider to trade canvas space for preview space (or the reverse).
+  function startSplitDrag(e: RPointerEvent<HTMLDivElement>) {
+    e.preventDefault();
+    const panel = splitRef.current;
+    if (!panel) return;
+    const move = (ev: PointerEvent) => {
+      const rect = panel.getBoundingClientRect();
+      const pct = ((ev.clientY - rect.top) / rect.height) * 100;
+      // 52% is the point where both rows of nodes still fit in the canvas.
+      setSplit(Math.min(52, Math.max(28, pct)));
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }
+
+  // Pull the generated-site manifest for a team task. Called on resume and
+  // whenever the run writes files, so the top output pane stays current.
+  async function loadOutput(id: number | null = taskRef.current) {
+    if (!id) return;
+    setOutTaskId(id);
+    setOutLoading(true);
+    try {
+      const m = await api.get<OutputManifest>(`/computer/tasks/${id}/output`);
+      setManifest(m);
+      setEntryRel((prev) =>
+        prev && m.entries.some((e) => e.path === prev) ? prev : m.primary_entry || "");
+      setSourceRel((prev) =>
+        prev && m.sources.some((e) => e.path === prev) ? prev : m.primary_source || "");
+      setOutTab((tab) =>
+        tab === "preview" && !m.primary_entry ? (m.primary_source ? "code" : "log") : tab);
+    } catch {
+      setManifest(null);
+    } finally {
+      setOutLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (outTab !== "code" || !manifest || !sourceRel) return;
+    let alive = true;
+    setSourceLoading(true);
+    const root = manifest.workspace.replace(/[\\/]+$/, "");
+    api.post<{ content: string }>("/computer/files/read", { path: `${root}/${sourceRel}` })
+      .then((r) => { if (alive) setSourceCode(r.content || ""); })
+      .catch((e) => { if (alive) setSourceCode(`Could not read ${sourceRel}\n\n${String(e)}`); })
+      .finally(() => { if (alive) setSourceLoading(false); });
+    return () => { alive = false; };
+  }, [outTab, manifest, sourceRel]);
+
+
   function nodeTitle(id: string): string {
     return graph.nodes.find((n) => n.id === id)?.title || id;
   }
@@ -711,6 +792,7 @@ export default function Team() {
       } else if (msg.type === "team_files" && Array.isArray(p.files)) {
         const list = (p.files as unknown[]).map(String);
         pushLog(nodeId || "output", `+ ${list.join(", ")}`);
+        void loadOutput(taskId);
       } else if (msg.type === "note" && p.text) {
         pushLog(nodeId || "output", `» ${String(p.text).trim()}`);
       } else if (msg.type === "tool" && p.tool) {
@@ -740,6 +822,7 @@ export default function Team() {
         runningNodeRef.current = null;
         codingRef.current = null;
         setRunning(false);
+        void loadOutput(taskId);
       }
     };
     es.onerror = () => {
@@ -760,16 +843,14 @@ export default function Team() {
 
   async function resumeRun() {
     const rec = readRun();
-    if (!rec || rec.seenDone) return;
-    if (Date.now() - rec.startedAt > 12 * 60 * 60 * 1000) {
-      writeRun({ ...rec, seenDone: true });
-      return;
-    }
+    if (!rec) return;
+    const stale = Date.now() - rec.startedAt > 12 * 60 * 60 * 1000;
+    if (stale) writeRun({ ...rec, seenDone: true });
     let task: TaskRow;
     try {
       task = await api.get<TaskRow>(`/computer/tasks/${rec.taskId}`);
     } catch {
-      writeRun(null);
+      // Keep the record: a transient backend restart must not erase the run.
       return;
     }
     if (!String(task.prompt || "").startsWith("[team]")) {
@@ -777,9 +858,17 @@ export default function Team() {
       return;
     }
     taskRef.current = task.id;
+    setOutTaskId(task.id);
     if (task.workspace) {
       setWs(task.workspace);
       setWorkspace(task.workspace);
+    }
+    // A finished run only needs its output restored, not a stream reattach.
+    if (rec.seenDone || stale) {
+      setRunning(false);
+      if (task.summary) setSummary(task.summary);
+      void loadOutput(task.id);
+      return;
     }
     setLog([]);
     setSummary("");
@@ -796,11 +885,13 @@ export default function Team() {
         pushLog("output", task.summary);
       }
       pushLog("output", `■ previous run #${task.id} ${task.status}`);
+      void loadOutput(task.id);
       return;
     }
     const active = task.status === "running" || task.status === "queued";
     setRunning(active);
     pushLog("output", `↻ resumed run #${task.id}${active ? " · still running" : ` · ${task.status}`}`);
+    void loadOutput(task.id);
     attachStream(task.id, rec.session, true);
   }
 
@@ -818,6 +909,12 @@ export default function Team() {
     setLog([]);
     setSummary("");
     setFilter("all");
+    setManifest(null);
+    setOutTaskId(null);
+    setEntryRel("");
+    setSourceRel("");
+    setSourceCode("");
+    setOutTab("preview");
     setRunning(true);
     runningNodeRef.current = null;
     codingRef.current = null;
@@ -892,11 +989,14 @@ export default function Team() {
   const activeFolders = folders.filter((f) => f.active);
   const logs = filter === "all" ? log : log.filter((l) => l.node === filter);
   const selectedNode = graph.nodes.find((n) => n.id === selected) || null;
+  const previewUrl = outTaskId && entryRel
+    ? `/api/computer/tasks/${outTaskId}/preview/${entryRel.split("/").map(encodeURIComponent).join("/")}`
+    : "";
 
   const widthFor = (n: GraphNode) =>
     n.kind === "plan"
-      ? (editing === n.id ? 316 : 280)
-      : (editing === n.id ? 286 : 220);
+      ? (editing === n.id ? 300 : 260)
+      : (editing === n.id ? 260 : 190);
   const halfWidth = (n: GraphNode) => (nodeSizes[n.id]?.w ?? widthFor(n)) / 2 + 1;
   const halfHeight = (n: GraphNode) =>
     (nodeSizes[n.id]?.h ?? (editing === n.id ? 110 : 84)) / 2;
@@ -964,12 +1064,12 @@ export default function Team() {
   // ------------------------------------------------ render
 
   return (
-    <div className="flex h-[calc(100vh-52px)] min-h-[660px] flex-col gap-3">
+    <div className="flex h-[calc(100vh-52px)] min-h-[520px] flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
         <div className="mr-auto">
           <h1 className="text-xl font-bold" style={{ color: "var(--text)" }}>Project graph</h1>
           <p className="text-xs" style={{ color: "var(--faint)" }}>
-            Right-click the canvas to add node · right-click a node to delete · right-click the brief to rewrite it · double-click to edit a node
+            Output on top · canvas below · right-click the canvas to add or manage nodes
           </p>
         </div>
         <select
@@ -1027,7 +1127,8 @@ export default function Team() {
       {err && <div className="panel p-2 text-xs" style={{ color: "var(--err)" }}>{err}</div>}
 
       <div
-        className="relative min-h-[380px] flex-1 rounded-xl border"
+        ref={splitRef}
+        className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border"
         style={{
           borderColor: "var(--border)",
           background: "var(--panel)",
@@ -1035,16 +1136,214 @@ export default function Team() {
           zIndex: editing ? 20 : undefined,
         }}
       >
-        <div className="absolute inset-0">
+        {/* top half: generated website / code / run log */}
+        <section className="flex min-h-[120px] flex-col overflow-hidden" style={{ flex: `0 0 ${split}%` }}>
+          <div className="flex flex-wrap items-center gap-1.5 border-b px-3 py-1.5" style={{ borderColor: "var(--border)" }}>
+            <div className="flex overflow-hidden rounded-md border" style={{ borderColor: "var(--border-strong)" }}>
+              {(["preview", "code", "log"] as OutputTab[]).map((t) => (
+                <button
+                  key={t}
+                  onClick={() => setOutTab(t)}
+                  className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider"
+                  style={{
+                    background: outTab === t ? "var(--accent-soft)" : "transparent",
+                    color: outTab === t ? "var(--accent)" : "var(--muted)",
+                    borderRight: t !== "log" ? "1px solid var(--border)" : undefined,
+                  }}
+                >
+                  {t === "preview" ? "Preview" : t === "code" ? "Code" : "Log"}
+                </button>
+              ))}
+            </div>
+            <span className="text-[10px]" style={{ color: "var(--faint)" }}>
+              {outLoading
+                ? "scanning workspace…"
+                : manifest
+                  ? `${manifest.file_count} file${manifest.file_count === 1 ? "" : "s"}`
+                  : running
+                    ? "waiting for output…"
+                    : "no output yet"}
+            </span>
+            <div className="ml-auto flex items-center gap-1.5">
+              {outTab === "preview" && manifest && manifest.entries.length > 1 && (
+                <select
+                  value={entryRel}
+                  onChange={(e) => setEntryRel(e.target.value)}
+                  className="input"
+                  style={{ maxWidth: 170, padding: "2px 6px", fontSize: 10, width: "auto" }}
+                >
+                  {manifest.entries.map((f) => <option key={f.path} value={f.path}>{f.path}</option>)}
+                </select>
+              )}
+              {outTab === "code" && manifest && manifest.sources.length > 1 && (
+                <select
+                  value={sourceRel}
+                  onChange={(e) => setSourceRel(e.target.value)}
+                  className="input"
+                  style={{ maxWidth: 190, padding: "2px 6px", fontSize: 10, width: "auto" }}
+                >
+                  {manifest.sources.map((f) => <option key={f.path} value={f.path}>{f.path}</option>)}
+                </select>
+              )}
+              {outTab === "log" && (
+                <>
+                  <select
+                    value={filter}
+                    onChange={(e) => setFilter(e.target.value)}
+                    className="input"
+                    style={{ maxWidth: 170, padding: "2px 6px", fontSize: 10, width: "auto" }}
+                  >
+                    <option value="all">All nodes</option>
+                    {graph.nodes.map((n) => <option key={n.id} value={n.id}>{n.title}</option>)}
+                    <option value="output">System</option>
+                  </select>
+                  <button className="btn" style={{ padding: "2px 7px", fontSize: 10, lineHeight: 1.2 }} onClick={() => setLog([])} disabled={log.length === 0}>
+                    Clear
+                  </button>
+                </>
+              )}
+              <button
+                className="btn"
+                style={{ padding: "3px 8px", fontSize: 11, lineHeight: 1.2 }}
+                onClick={() => {
+                  if (taskRef.current) void loadOutput(taskRef.current);
+                  setPreviewNonce((n) => n + 1);
+                }}
+                disabled={!taskRef.current || outLoading}
+                title="Reload output"
+              >
+                ↻
+              </button>
+              {outTab === "preview" && previewUrl && (
+                <a
+                  className="btn"
+                  style={{ padding: "3px 8px", fontSize: 10, lineHeight: 1.2 }}
+                  href={`${previewUrl}?v=${previewNonce}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Open ↗
+                </a>
+              )}
+            </div>
+          </div>
+
+          <div className="relative min-h-0 flex-1 overflow-hidden" style={{ background: "rgba(0,0,0,0.22)" }}>
+            {outTab === "preview" ? (
+              previewUrl ? (
+                <iframe
+                  key={`${previewUrl}-${previewNonce}`}
+                  src={`${previewUrl}?v=${previewNonce}`}
+                  title="Generated website preview"
+                  className="h-full w-full border-0 bg-white"
+                  sandbox="allow-scripts allow-forms allow-modals allow-popups allow-same-origin"
+                  onLoad={(e) => {
+                    try { e.currentTarget.contentWindow?.scrollTo(0, 0); } catch { /* ignore */ }
+                  }}
+                />
+              ) : (
+                <div className="grid h-full place-items-center p-3">
+                  <div className="max-w-md text-center">
+                    <div className="text-sm font-semibold" style={{ color: "var(--text)" }}>
+                      {outLoading
+                        ? "Scanning the workspace…"
+                        : running
+                          ? "Building your project…"
+                          : "No website preview yet"}
+                    </div>
+                    <p className="mt-1 text-[11px] leading-relaxed" style={{ color: "var(--faint)" }}>
+                      {running
+                        ? "Generated files will appear here as the coding node writes them."
+                        : manifest?.sources.length
+                          ? "This run produced code but no HTML entry file. Open the Code tab to inspect it."
+                          : planPrompt.length < 3
+                            ? "Write the project brief in the Plan node, then press Run."
+                            : "Press Run and the generated website or code will show up here."}
+                    </p>
+                    {summary && (
+                      <p className="mt-2 line-clamp-4 text-[10px] leading-relaxed" style={{ color: "var(--muted)" }}>
+                        {summary}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )
+            ) : outTab === "code" ? (
+              <div className="flex h-full flex-col">
+                <div className="flex items-center gap-2 border-b px-3 py-1 text-[10px] font-mono" style={{ borderColor: "var(--border)", color: "var(--muted)" }}>
+                  <span className="truncate">{sourceRel || "no file selected"}</span>
+                  {sourceCode && (
+                    <button
+                      className="btn ml-auto"
+                      style={{ padding: "2px 7px", fontSize: 9, lineHeight: 1.3 }}
+                      onClick={() => { void navigator.clipboard?.writeText(sourceCode); }}
+                    >
+                      Copy
+                    </button>
+                  )}
+                </div>
+                <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed" style={{ color: "var(--text)" }}>
+                  <code>{sourceLoading ? "Loading…" : sourceCode || "No source files found yet."}</code>
+                </pre>
+              </div>
+            ) : (
+              <div ref={logRef} className="h-full overflow-y-auto p-2 font-mono text-[11px] leading-relaxed">
+                {logs.length === 0 && (
+                  <div style={{ color: "var(--faint)" }}>
+                    {graph.nodes.length === 0
+                      ? "Right-click the canvas to add a node."
+                      : planPrompt.length < 3
+                        ? "Write the project brief in the Plan node, then press Run."
+                        : "Streaming output from every node appears here."}
+                  </div>
+                )}
+                {logs.map((l, i) => {
+                  const node = graph.nodes.find((n) => n.id === l.node);
+                  const color = node ? KIND_META[node.kind].color : "var(--muted)";
+                  return (
+                    <div key={i} className="slide-in whitespace-pre-wrap break-words">
+                      <span style={{ color }}>[{node?.title || (l.node === "output" ? "system" : l.node)}]</span>{" "}
+                      <span style={{ color: "var(--muted)" }}>{l.text}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          onPointerDown={startSplitDrag}
+          className="group relative h-2 shrink-0 cursor-row-resize"
+          style={{ background: "var(--panel)" }}
+          title="Drag to resize the output and canvas"
+        >
           <div
-            ref={canvasRef}
-            onContextMenu={openCanvasMenu}
-            onPointerMove={onCanvasPointerMove}
-            onPointerUp={onCanvasPointerUp}
-            onPointerDown={() => { setMenu(null); setLinkFrom(null); }}
-            className="team-grid relative h-full w-full touch-none"
-            style={{ background: "radial-gradient(circle at 50% 0%, rgba(139,157,255,0.06), transparent 55%)" }}
-          >
+            className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2"
+            style={{ background: "var(--border)" }}
+          />
+          <div
+            className="absolute left-1/2 top-1/2 h-1 w-12 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-0 transition group-hover:opacity-100"
+            style={{ background: "var(--border-strong)" }}
+          />
+        </div>
+
+        {/* bottom half: the node canvas */}
+        <section
+          ref={canvasRef}
+          onContextMenu={openCanvasMenu}
+          onPointerMove={onCanvasPointerMove}
+          onPointerUp={onCanvasPointerUp}
+          onPointerDown={() => { setMenu(null); setLinkFrom(null); }}
+          className="team-grid relative min-h-0 touch-none"
+          style={{
+            flex: "1 1 0%",
+            background: "radial-gradient(circle at 50% 0%, rgba(139,157,255,0.06), transparent 55%)",
+            overflow: editing ? "visible" : "hidden",
+          }}
+        >
             <svg
               className="absolute inset-0 h-full w-full"
               viewBox={`0 0 ${canvasSize.w} ${canvasSize.h}`}
@@ -1289,7 +1588,8 @@ export default function Team() {
                           {n.prompt.trim().length}
                         </span>
                         <button
-                          className="btn btn-primary px-1.5 py-0.5 text-[9px]"
+                          className="btn btn-primary"
+                          style={{ padding: "1px 7px", fontSize: 9, lineHeight: 1.4, borderRadius: 6 }}
                           disabled={running || !ws || planPrompt.length < 3}
                           title={!ws ? "Choose a workspace first" : planPrompt.length < 3 ? "Write the brief first" : "Run the graph"}
                           onClick={(e) => { e.stopPropagation(); void start(); }}
@@ -1359,58 +1659,7 @@ export default function Team() {
                 </div>
               </div>
             )}
-          </div>
-        </div>
-      </div>
-
-      {/* output dock */}
-      <div className="shrink-0 overflow-hidden rounded-xl border" style={{ borderColor: "var(--border)", background: "var(--panel)" }}>
-        <div className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5" style={{ borderColor: "var(--border)" }}>
-          <span className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
-            Output
-          </span>
-          <select
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            className="input py-1 text-[10px]"
-            style={{ maxWidth: 190 }}
-          >
-            <option value="all">All nodes</option>
-            {graph.nodes.map((n) => <option key={n.id} value={n.id}>{n.title}</option>)}
-            <option value="output">System</option>
-          </select>
-          <span className="ml-auto text-[10px]" style={{ color: "var(--faint)" }}>
-            {running ? "streaming…" : summary ? "finished" : `${log.length} lines`}
-          </span>
-          <button className="btn text-[10px]" onClick={() => setLog([])} disabled={running && log.length === 0}>
-            Clear
-          </button>
-        </div>
-        <div
-          ref={logRef}
-          className="h-[108px] overflow-y-auto p-2 font-mono text-[11px] leading-relaxed"
-          style={{ background: "rgba(0,0,0,0.25)" }}
-        >
-          {logs.length === 0 && (
-            <div style={{ color: "var(--faint)" }}>
-              {graph.nodes.length === 0
-                ? "Right-click the canvas to add a node."
-                : planPrompt.length < 3
-                  ? "Double-click the Plan node and describe the project, then press Run graph."
-                  : "Output from every node appears here."}
-            </div>
-          )}
-          {logs.map((l, i) => {
-            const node = graph.nodes.find((n) => n.id === l.node);
-            const color = node ? KIND_META[node.kind].color : "var(--muted)";
-            return (
-              <div key={i} className="slide-in whitespace-pre-wrap break-words">
-                <span style={{ color }}>[{node?.title || (l.node === "output" ? "system" : l.node)}]</span>{" "}
-                <span style={{ color: "var(--muted)" }}>{l.text}</span>
-              </div>
-            );
-          })}
-        </div>
+        </section>
       </div>
 
       {/* context menu */}

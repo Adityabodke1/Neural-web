@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import json
+import posixpath
+import re
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
 from ..agent import team_builder
-from ..computer import browser_agent, coding_agent, permissions, tools, workspace
+from ..computer import browser_agent, coding_agent, outputs, permissions, tools, workspace
 from ..computer.terminal import terminal_engine
 from ..computer.tools import ToolContext
 
@@ -296,13 +300,98 @@ async def tasks(limit: int = 50):
 async def task_detail(task_id: int):
     from ..agent.task_manager import registry
     tm = await registry.get(f"code-{task_id}", create=False)
-    tasks = [t for t in coding_agent.list_coding_tasks() if t["id"] == task_id]
-    if not tasks:
+    out = coding_agent.get_coding_task(task_id)
+    if not out:
         raise HTTPException(404, "task not found")
-    out = tasks[0]
     if tm:
         out["progress"] = tm.snapshot()
     return out
+
+
+def _task_or_404(task_id: int) -> dict:
+    task = coding_agent.get_coding_task(task_id)
+    if not task:
+        raise HTTPException(404, "task not found")
+    return task
+
+
+def _task_root(task: dict) -> Path:
+    try:
+        return permissions.check_access(str(task["workspace"]))
+    except permissions.PermissionDenied as e:
+        raise HTTPException(403, str(e))
+
+
+@router.get("/tasks/{task_id}/output")
+async def task_output(task_id: int):
+    """List the generated website entries and source files for a task."""
+    task = _task_or_404(task_id)
+    root = _task_root(task)
+    try:
+        return outputs.output_manifest(str(root))
+    except permissions.PermissionDenied as e:
+        raise HTTPException(403, str(e))
+
+
+_HEAD_OPEN = re.compile(r"<head(?:\s[^>]*)?>", re.IGNORECASE)
+_ROOT_REF = re.compile(r"(src|href)=([\"'])(/[^\"']*)\2", re.IGNORECASE)
+
+
+def _rewrite_preview_html(html: str, task_id: int, rel_path: str, root: Path) -> str:
+    """Make root-absolute asset URLs work inside the preview route.
+
+    Generated sites can live at the workspace root or in a build folder such as
+    dist/. We resolve each /asset reference against the workspace root first and
+    then the HTML file's own directory, then point it at the preview endpoint.
+    """
+    rel = rel_path.replace("\\", "/")
+    rel_dir = posixpath.dirname(rel)
+    prefix = f"/api/computer/tasks/{task_id}/preview/"
+    base_href = prefix + (f"{rel_dir}/" if rel_dir else "")
+
+    if re.search(r"<base\s", html, re.IGNORECASE):
+        pass
+    elif (match := _HEAD_OPEN.search(html)):
+        html = html[:match.end()] + f'\n<base href="{base_href}">' + html[match.end():]
+    else:
+        html = f'<base href="{base_href}">' + html
+
+    def fix(match: re.Match) -> str:
+        attr, quote, path = match.group(1), match.group(2), match.group(3)
+        if path.startswith(("//", "/api/", "/data:", "/blob:")):
+            return match.group(0)
+        target = path.lstrip("/")
+        if (root / target).exists():
+            return f"{attr}={quote}{prefix}{target}{quote}"
+        candidate = posixpath.normpath(posixpath.join(rel_dir, target))
+        if not candidate.startswith("..") and (root / candidate).exists():
+            return f"{attr}={quote}{prefix}{candidate}{quote}"
+        return match.group(0)
+
+    return _ROOT_REF.sub(fix, html)
+
+
+@router.get("/tasks/{task_id}/preview/{rel_path:path}")
+async def task_preview(task_id: int, rel_path: str):
+    """Serve a file from a task workspace for the in-app website preview."""
+    task = _task_or_404(task_id)
+    root = _task_root(task)
+    target = (root / rel_path).resolve()
+    if target != root and root not in target.parents:
+        raise HTTPException(403, "path escapes the task workspace")
+    if not target.is_file():
+        raise HTTPException(404, "file not found")
+    if any(part.startswith(".") for part in target.relative_to(root).parts):
+        raise HTTPException(403, "hidden files are not previewable")
+    headers = {"Cache-Control": "no-store, no-cache, must-revalidate"}
+    if target.suffix.lower() in {".html", ".htm"}:
+        try:
+            html = target.read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            raise HTTPException(500, f"could not read preview: {e}")
+        return HTMLResponse(_rewrite_preview_html(html, task_id, rel_path, root),
+                            headers=headers)
+    return FileResponse(target, headers=headers)
 
 
 # ---------------- browser agent ----------------

@@ -505,3 +505,11 @@ def list_coding_tasks(limit: int = 50) -> list[dict]:
         rows = conn.execute(
             "SELECT * FROM coding_tasks ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
     return [dict(r) for r in rows]
+
+
+def get_coding_task(task_id: int) -> dict | None:
+    from ..database.database import db
+    with db() as conn:
+        row = conn.execute(
+            "SELECT * FROM coding_tasks WHERE id=?", (task_id,)).fetchone()
+    return dict(row) if row else None
