@@ -348,6 +348,12 @@ export default function Team() {
   const [previewNonce, setPreviewNonce] = useState(0);
   const [split, setSplit] = useState(46);
   const splitRef = useRef<HTMLDivElement>(null);
+  const outRef = useRef<HTMLElement>(null);
+  // Divider drags update the DOM directly (rAF-throttled) and only commit the
+  // state on release, so dragging never re-renders the graph or preview.
+  const resizingRef = useRef(false);
+  const splitRaf = useRef<number | null>(null);
+  const splitTarget = useRef(46);
   const outRefreshAt = useRef(0);
 
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -384,6 +390,9 @@ export default function Team() {
     const el = canvasRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver((entries) => {
+      // Ignore the flood of resize events while the divider is being dragged;
+      // the final size is measured once on pointer-up instead.
+      if (resizingRef.current) return;
       const box = entries[0]?.contentRect;
       if (box) setCanvasSize({ w: Math.max(1, box.width), h: Math.max(1, box.height) });
     });
@@ -728,22 +737,51 @@ export default function Team() {
   }
 
   // Drag the divider to trade canvas width for output width (or the reverse).
+  // Updating the section's basis directly keeps the drag smooth: React state
+  // (which re-renders the graph and preview) only updates once, on release.
   function startSplitDrag(e: RPointerEvent<HTMLDivElement>) {
     e.preventDefault();
     const panel = splitRef.current;
-    if (!panel) return;
+    const out = outRef.current;
+    if (!panel || !out) return;
+    const rect = panel.getBoundingClientRect();
+    resizingRef.current = true;
+    splitTarget.current = split;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    document.body.classList.add("team-resizing");
+
+    const apply = () => {
+      splitRaf.current = null;
+      out.style.flexBasis = `${splitTarget.current}%`;
+    };
     const move = (ev: PointerEvent) => {
-      const rect = panel.getBoundingClientRect();
       const pct = ((ev.clientX - rect.left) / rect.width) * 100;
       // Keep both the preview and the node canvas usable.
-      setSplit(Math.min(68, Math.max(30, pct)));
+      splitTarget.current = Math.min(68, Math.max(30, pct));
+      if (splitRaf.current == null) splitRaf.current = requestAnimationFrame(apply);
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      if (splitRaf.current != null) {
+        cancelAnimationFrame(splitRaf.current);
+        splitRaf.current = null;
+      }
+      out.style.flexBasis = `${splitTarget.current}%`;
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      document.body.classList.remove("team-resizing");
+      resizingRef.current = false;
+      setSplit(splitTarget.current);
+      // Re-measure the canvas once now that the drag has settled.
+      const box = canvasRef.current?.getBoundingClientRect();
+      if (box) setCanvasSize({ w: Math.max(1, box.width), h: Math.max(1, box.height) });
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
   }
 
   // Pull the generated-site manifest for a team task. Called on resume and
@@ -1236,7 +1274,7 @@ export default function Team() {
         }}
       >
         {/* left: generated website / code / run log */}
-        <section className="flex min-h-0 min-w-[240px] flex-col overflow-hidden" style={{ flex: `0 0 ${split}%` }}>
+        <section ref={outRef} className="flex min-h-0 min-w-[240px] flex-col overflow-hidden" style={{ flex: `0 0 ${split}%` }}>
           <div className="flex flex-wrap items-center gap-1.5 px-1 py-1">
             <div className="flex overflow-hidden rounded-md border" style={{ borderColor: "var(--border-strong)" }}>
               {(["preview", "code", "log"] as OutputTab[]).map((t) => (

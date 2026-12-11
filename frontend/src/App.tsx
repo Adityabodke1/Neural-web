@@ -43,7 +43,7 @@ const NAV: { section: string; items: { to: string; label: string }[] }[] = [
   },
 ];
 
-const VERSION = "v3.4.3";
+const VERSION = "v3.4.4";
 const NAV_KEY = "nw.nav.open.v1";
 
 function TitleBar() {

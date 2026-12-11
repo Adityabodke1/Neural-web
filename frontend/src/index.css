@@ -558,6 +558,22 @@ body {
   background-position: 0 0;
 }
 
+/* While the output/canvas divider is dragged, keep the browser from
+   reflowing the preview's document on every pointer event. */
+.team-resizing,
+.team-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+.team-resizing iframe {
+  pointer-events: none;
+}
+/* Hint the compositor so the pane resize stays on the fast path. */
+.team-resizing iframe,
+.team-resizing .team-grid {
+  contain: layout paint;
+}
+
 /* Wires animate while a node on either end is running. */
 @keyframes team-dash {
   to { stroke-dashoffset: -23; }
