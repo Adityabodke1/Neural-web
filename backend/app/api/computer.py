@@ -254,6 +254,7 @@ class TeamStartRequest(BaseModel):
     max_steps: int = Field(default=60, ge=1, le=120)
     models: dict[str, str] = Field(default_factory=dict)
     graph: dict | None = None
+    council: bool = True
 
 
 @router.get("/team")
@@ -286,7 +287,7 @@ async def start_team(req: TeamStartRequest):
                                  session_id="team-start")
         return await team_builder.start_team_build(
             req.prompt, req.workspace, models=models, max_steps=req.max_steps,
-            graph=req.graph)
+            graph=req.graph, council=req.council)
     except permissions.PermissionDenied as e:
         raise HTTPException(403, str(e))
 

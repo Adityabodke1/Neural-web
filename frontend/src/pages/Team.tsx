@@ -121,21 +121,21 @@ function newId(kind: string): string {
 
 const DEFAULT_GRAPH: Graph = {
   nodes: [
-    { id: "plan", kind: "plan", title: "Plan", prompt: "", model: "", x: 21, y: 50 },
+    { id: "plan", kind: "plan", title: "Plan", prompt: "", model: "", x: 16, y: 50 },
     {
-      id: "coding", kind: "coding", title: "Coding", model: "", x: 55.5, y: 22,
+      id: "coding", kind: "coding", title: "Coding", model: "", x: 48.5, y: 16,
       prompt: "Build the complete, runnable project in the workspace and verify it with real commands.",
     },
     {
-      id: "marketing", kind: "marketing", title: "Marketing", model: "", x: 55.5, y: 70,
+      id: "marketing", kind: "marketing", title: "Marketing", model: "", x: 48.5, y: 84,
       prompt: "Write accurate launch copy, a README pitch and landing content.",
     },
     {
-      id: "hosting", kind: "hosting", title: "Hosting", model: "", x: 84, y: 22,
+      id: "hosting", kind: "hosting", title: "Hosting", model: "", x: 82, y: 16,
       prompt: "Add deployment configuration that fits the detected stack.",
     },
     {
-      id: "review", kind: "review", title: "Review", model: "", x: 84, y: 70,
+      id: "review", kind: "review", title: "Review", model: "", x: 82, y: 84,
       prompt: "Review the finished build and write TEAM_REPORT.md.",
     },
   ],
@@ -235,10 +235,42 @@ function sanitizeGraph(value: unknown): Graph | null {
   }
   return { nodes, edges };
 }
+// The default pipeline used to sit at 21/55.5/84% — too wide for the
+// side-by-side canvas. Pull untouched default nodes inward once.
+const LEGACY_X: Record<string, number> = {
+  plan: 21, coding: 55.5, marketing: 55.5, hosting: 84, review: 84,
+};
+const DEFAULT_X: Record<string, number> = {
+  plan: 16, coding: 48.5, marketing: 48.5, hosting: 82, review: 82,
+};
+const DEFAULT_Y: Record<string, number> = {
+  coding: 16, hosting: 16, marketing: 84, review: 84,
+};
+const LEGACY_Y: Record<string, number> = {
+  coding: 22, hosting: 22, marketing: 70, review: 70,
+};
+function migrateGraph(g: Graph): Graph {
+  if (g.nodes.length !== 5 || !g.nodes.every((n) => DEFAULT_X[n.id] !== undefined)) return g;
+  return {
+    ...g,
+    nodes: g.nodes.map((n) => {
+      let next = n;
+      const oldX = LEGACY_X[n.id];
+      if (oldX !== undefined && Math.abs((Number(next.x) || 0) - oldX) <= 0.01) {
+        next = { ...next, x: DEFAULT_X[n.id] };
+      }
+      const oldY = LEGACY_Y[n.id];
+      if (oldY !== undefined && Math.abs((Number(next.y) || 0) - oldY) <= 0.01) {
+        next = { ...next, y: DEFAULT_Y[n.id] };
+      }
+      return next;
+    }),
+  };
+}
 function loadGraph(): Graph {
   try {
     const saved = sanitizeGraph(JSON.parse(localStorage.getItem(STORAGE_KEY) || "null"));
-    if (saved) return saved;
+    if (saved) return migrateGraph(saved);
   } catch {
     /* ignore corrupt local storage */
   }
@@ -293,6 +325,9 @@ export default function Team() {
   const [folders, setFolders] = useState<Folder[]>([]);
   const [ws, setWs] = useState(getWorkspace());
   const [speed, setSpeed] = useState<SpeedId>("fast");
+  const [council, setCouncil] = useState(() => {
+    try { return localStorage.getItem("nw.team.council.v1") !== "0"; } catch { return true; }
+  });
   const [running, setRunning] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
@@ -311,8 +346,9 @@ export default function Team() {
   const [sourceCode, setSourceCode] = useState("");
   const [sourceLoading, setSourceLoading] = useState(false);
   const [previewNonce, setPreviewNonce] = useState(0);
-  const [split, setSplit] = useState(40);
+  const [split, setSplit] = useState(46);
   const splitRef = useRef<HTMLDivElement>(null);
+  const outRefreshAt = useRef(0);
 
   const canvasRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ id: string; dx: number; dy: number } | null>(null);
@@ -330,6 +366,12 @@ export default function Team() {
 
   useEffect(() => {
     let alive = true;
+    // On narrow windows the graph needs the width: fold the nav on arrival
+    // (the burger or Ctrl+B brings it back).
+    if (window.innerWidth < 1200) {
+      window.setTimeout(() => window.dispatchEvent(
+        new CustomEvent("nw:nav-open", { detail: false })), 0);
+    }
     load().finally(() => { if (alive) resumeRun(); });
     return () => {
       alive = false;
@@ -391,6 +433,12 @@ export default function Team() {
       return next;
     });
   }, [graph]);
+
+  useEffect(() => {
+    try { localStorage.setItem("nw.team.council.v1", council ? "1" : "0"); } catch {
+      /* storage may be unavailable */
+    }
+  }, [council]);
 
   useEffect(() => {
     if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
@@ -671,16 +719,24 @@ export default function Team() {
     setLog((prev) => [...prev.slice(-799), { node, text }]);
   }
 
-  // Drag the divider to trade canvas space for preview space (or the reverse).
+  // While a build runs, the nav is not in use: fold it on narrow windows so
+  // the graph gets the room. The burger (or Ctrl+B) reopens it any time.
+  function focusCanvas() {
+    if (window.innerWidth < 1200) {
+      window.dispatchEvent(new CustomEvent("nw:nav-open", { detail: false }));
+    }
+  }
+
+  // Drag the divider to trade canvas width for output width (or the reverse).
   function startSplitDrag(e: RPointerEvent<HTMLDivElement>) {
     e.preventDefault();
     const panel = splitRef.current;
     if (!panel) return;
     const move = (ev: PointerEvent) => {
       const rect = panel.getBoundingClientRect();
-      const pct = ((ev.clientY - rect.top) / rect.height) * 100;
-      // 52% is the point where both rows of nodes still fit in the canvas.
-      setSplit(Math.min(52, Math.max(28, pct)));
+      const pct = ((ev.clientX - rect.left) / rect.width) * 100;
+      // Keep both the preview and the node canvas usable.
+      setSplit(Math.min(68, Math.max(30, pct)));
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
@@ -793,6 +849,18 @@ export default function Team() {
         const list = (p.files as unknown[]).map(String);
         pushLog(nodeId || "output", `+ ${list.join(", ")}`);
         void loadOutput(taskId);
+      } else if (msg.type === "team_output") {
+        const entry = p.entry ? String(p.entry) : "";
+        if (entry) pushLog(nodeId || "output", `↻ preview: ${entry}`);
+        if (p.build_ok === false) {
+          pushLog(nodeId || "output", "⚠ preview build failed — see the log");
+        }
+        void loadOutput(taskId);
+      } else if (msg.type === "team_council") {
+        const stage = String(p.stage || "");
+        const count = Number(p.count || 0);
+        const label = stage === "plan" ? "plan proposals" : "review verdicts";
+        if (count > 0) pushLog(nodeId || "output", `◆ council: ${count} ${label}`);
       } else if (msg.type === "note" && p.text) {
         pushLog(nodeId || "output", `» ${String(p.text).trim()}`);
       } else if (msg.type === "tool" && p.tool) {
@@ -800,6 +868,14 @@ export default function Team() {
         const target = args.path ?? args.command ?? args.name ?? "";
         pushLog(nodeId || "output",
           `· ${VERB[String(p.tool)] || p.tool} ${String(target).slice(0, 90)}`.trim());
+        // Refresh the output pane while the agent writes, at most every 6s, so
+        // the preview appears as soon as a site entry exists — not only at the end.
+        const tool = String(p.tool);
+        if ((tool === "write_file" || tool === "edit_file"
+          || tool === "execute_command") && Date.now() - outRefreshAt.current > 6000) {
+          outRefreshAt.current = Date.now();
+          void loadOutput(taskId);
+        }
       } else if (msg.type === "command" && p.command) {
         pushLog(nodeId || "output",
           `$ ${p.command}${p.exit_code !== undefined && p.exit_code !== null ? `   exit=${p.exit_code}` : ""}`);
@@ -889,6 +965,7 @@ export default function Team() {
       return;
     }
     const active = task.status === "running" || task.status === "queued";
+    if (active) focusCanvas();
     setRunning(active);
     pushLog("output", `↻ resumed run #${task.id}${active ? " · still running" : ` · ${task.status}`}`);
     void loadOutput(task.id);
@@ -915,6 +992,7 @@ export default function Team() {
     setSourceRel("");
     setSourceCode("");
     setOutTab("preview");
+    focusCanvas();
     setRunning(true);
     runningNodeRef.current = null;
     codingRef.current = null;
@@ -935,6 +1013,7 @@ export default function Team() {
           max_steps: speedSteps,
           models: {},
           graph: payload,
+          council,
         }
       );
       taskRef.current = res.task_id;
@@ -944,7 +1023,7 @@ export default function Team() {
         workspace: ws,
         startedAt: Date.now(),
       });
-      pushLog("output", `run #${res.task_id} started · ${graph.nodes.length} nodes · ${speedSteps} steps`);
+      pushLog("output", `run #${res.task_id} started · ${graph.nodes.length} nodes · ${speedSteps} steps · council ${council ? "on" : "off"}`);
       attachStream(res.task_id, res.progress_session);
     } catch (e) {
       setErr(String(e));
@@ -993,10 +1072,19 @@ export default function Team() {
     ? `/api/computer/tasks/${outTaskId}/preview/${entryRel.split("/").map(encodeURIComponent).join("/")}`
     : "";
 
-  const widthFor = (n: GraphNode) =>
-    n.kind === "plan"
-      ? (editing === n.id ? 300 : 260)
-      : (editing === n.id ? 260 : 190);
+  // Side-by-side leaves the canvas narrower than a full-width row did, so
+  // cards shrink in tiers as the canvas narrows (wires follow real sizes).
+  const cw = canvasSize.w;
+  const tier = cw > 0 && cw < 460 ? 2 : cw > 0 && cw < 600 ? 1 : 0;
+  const widthFor = (n: GraphNode) => {
+    const editingThis = editing === n.id;
+    if (n.kind === "plan") {
+      if (editingThis) return tier === 2 ? 190 : tier === 1 ? 230 : 300;
+      return tier === 2 ? 150 : tier === 1 ? 180 : cw > 0 && cw < 760 ? 220 : 260;
+    }
+    if (editingThis) return tier === 2 ? 150 : tier === 1 ? 200 : 260;
+    return tier === 2 ? 130 : tier === 1 ? 140 : cw > 0 && cw < 760 ? 170 : 190;
+  };
   const halfWidth = (n: GraphNode) => (nodeSizes[n.id]?.w ?? widthFor(n)) / 2 + 1;
   const halfHeight = (n: GraphNode) =>
     (nodeSizes[n.id]?.h ?? (editing === n.id ? 110 : 84)) / 2;
@@ -1064,19 +1152,37 @@ export default function Team() {
   // ------------------------------------------------ render
 
   return (
-    <div className="flex h-[calc(100vh-52px)] min-h-[520px] flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="mr-auto">
-          <h1 className="text-xl font-bold" style={{ color: "var(--text)" }}>Project graph</h1>
-          <p className="text-xs" style={{ color: "var(--faint)" }}>
-            Output on top · canvas below · right-click the canvas to add or manage nodes
-          </p>
-        </div>
+    <div className="flex h-full min-h-0 flex-col gap-1.5">
+      {/* Slim toolbar — everything else lives in the canvas/output panes. */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {running ? (
+          <button className="btn text-xs" onClick={stop} style={{ padding: "3px 10px" }}>
+            ⏹ Stop
+          </button>
+        ) : (
+          <button
+            className="btn btn-primary text-xs"
+            onClick={start}
+            disabled={graph.nodes.length === 0 || !ws || planPrompt.length < 3}
+            title={planPrompt.length < 3 ? "Write the project brief in the Plan node" : "Run the project graph"}
+            style={{ padding: "3px 12px", fontWeight: 600 }}
+          >
+            ▶ Run
+          </button>
+        )}
+        <span className="font-mono text-[10px]"
+          style={{
+            color: failed ? "var(--err)" : running ? "var(--accent)" : doneCount === graph.nodes.length && doneCount > 0 ? "var(--ok)" : "var(--faint)",
+          }}>
+          {running ? "running" : `${doneCount}/${graph.nodes.length}`}
+        </span>
         <select
           value={ws}
           onChange={(e) => selectWorkspace(e.target.value)}
-          className="input max-w-[200px] text-xs"
+          className="input"
+          style={{ maxWidth: 170, width: "auto", padding: "3px 6px", fontSize: 11 }}
           disabled={running}
+          title="Workspace"
         >
           <option value="">— workspace —</option>
           {activeFolders.map((f) => (
@@ -1084,61 +1190,54 @@ export default function Team() {
           ))}
           {ws && !activeFolders.some((f) => f.path === ws) && <option value={ws}>{ws}</option>}
         </select>
-        <button className="btn text-xs" onClick={addFolder} disabled={running}>+ Folder</button>
-        <div className="flex overflow-hidden rounded-lg border" style={{ borderColor: "var(--border-strong)" }}>
+        <button className="btn" onClick={addFolder} disabled={running}
+          title="Choose another folder" style={{ padding: "3px 8px", fontSize: 11 }}>
+          ＋
+        </button>
+        <select
+          value={speed}
+          onChange={(e) => setSpeed(e.target.value as SpeedId)}
+          className="input"
+          style={{ width: "auto", padding: "3px 6px", fontSize: 11 }}
+          disabled={running}
+          title="Step budget"
+        >
           {SPEEDS.map((s) => (
-            <button
-              key={s.id}
-              onClick={() => setSpeed(s.id)}
-              disabled={running}
-              className="px-2.5 py-1.5 text-[11px]"
-              style={{
-                background: speed === s.id ? "var(--accent-soft)" : "transparent",
-                color: speed === s.id ? "var(--accent)" : "var(--muted)",
-                borderRight: "1px solid var(--border)",
-              }}
-            >
-              <span className="font-semibold">{s.label}</span>
-              <span className="ml-1 opacity-70">{s.steps}</span>
-            </button>
+            <option key={s.id} value={s.id}>{s.label} · {s.steps}</option>
           ))}
-        </div>
-        {running ? (
-          <button className="btn text-xs" onClick={stop}>⏹ Stop</button>
-        ) : (
-          <button
-            className="btn btn-primary text-xs"
-            onClick={start}
-            disabled={graph.nodes.length === 0 || !ws || planPrompt.length < 3}
-            title={planPrompt.length < 3 ? "Write the project brief in the Plan node" : undefined}
-          >
-            ▶ Run graph
-          </button>
-        )}
-        <span className="rounded-full border px-2 py-1 text-[10px] font-mono"
+        </select>
+        <button
+          className="btn"
+          onClick={() => setCouncil((v) => !v)}
+          disabled={running}
+          title={council
+            ? "Council on: every team model plans and reviews independently, then the lead merges the best ideas (better, a little slower)"
+            : "Council off: only the lead plans and reviews (faster)"}
           style={{
-            color: failed ? "var(--err)" : running ? "var(--accent)" : doneCount === graph.nodes.length && doneCount > 0 ? "var(--ok)" : "var(--faint)",
-            borderColor: "var(--border)",
-          }}>
-          {running ? "running" : `${doneCount}/${graph.nodes.length} done`}
-        </span>
+            padding: "3px 8px",
+            fontSize: 11,
+            borderColor: council ? "var(--accent)" : "var(--border-strong)",
+            color: council ? "var(--accent)" : "var(--muted)",
+          }}
+        >
+          ◆ {council ? "Council" : "Solo"}
+        </button>
       </div>
 
       {err && <div className="panel p-2 text-xs" style={{ color: "var(--err)" }}>{err}</div>}
 
       <div
         ref={splitRef}
-        className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border"
+        className="flex min-h-0 flex-1 flex-row overflow-hidden"
         style={{
-          borderColor: "var(--border)",
-          background: "var(--panel)",
+          background: "transparent",
           overflow: editing ? "visible" : "hidden",
           zIndex: editing ? 20 : undefined,
         }}
       >
-        {/* top half: generated website / code / run log */}
-        <section className="flex min-h-[120px] flex-col overflow-hidden" style={{ flex: `0 0 ${split}%` }}>
-          <div className="flex flex-wrap items-center gap-1.5 border-b px-3 py-1.5" style={{ borderColor: "var(--border)" }}>
+        {/* left: generated website / code / run log */}
+        <section className="flex min-h-0 min-w-[240px] flex-col overflow-hidden" style={{ flex: `0 0 ${split}%` }}>
+          <div className="flex flex-wrap items-center gap-1.5 px-1 py-1">
             <div className="flex overflow-hidden rounded-md border" style={{ borderColor: "var(--border-strong)" }}>
               {(["preview", "code", "log"] as OutputTab[]).map((t) => (
                 <button
@@ -1228,7 +1327,7 @@ export default function Team() {
             </div>
           </div>
 
-          <div className="relative min-h-0 flex-1 overflow-hidden" style={{ background: "rgba(0,0,0,0.22)" }}>
+          <div className="relative min-h-0 flex-1 overflow-hidden">
             {outTab === "preview" ? (
               previewUrl ? (
                 <iframe
@@ -1314,30 +1413,30 @@ export default function Team() {
 
         <div
           role="separator"
-          aria-orientation="horizontal"
+          aria-orientation="vertical"
           onPointerDown={startSplitDrag}
-          className="group relative h-2 shrink-0 cursor-row-resize"
-          style={{ background: "var(--panel)" }}
+          className="group relative w-2 shrink-0 cursor-col-resize"
+          style={{ background: "transparent" }}
           title="Drag to resize the output and canvas"
         >
           <div
-            className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2"
-            style={{ background: "var(--border)" }}
+            className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 opacity-0 transition group-hover:opacity-100"
+            style={{ background: "var(--border-strong)" }}
           />
           <div
-            className="absolute left-1/2 top-1/2 h-1 w-12 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-0 transition group-hover:opacity-100"
+            className="absolute left-1/2 top-1/2 h-12 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-0 transition group-hover:opacity-100"
             style={{ background: "var(--border-strong)" }}
           />
         </div>
 
-        {/* bottom half: the node canvas */}
+        {/* right: the node canvas */}
         <section
           ref={canvasRef}
           onContextMenu={openCanvasMenu}
           onPointerMove={onCanvasPointerMove}
           onPointerUp={onCanvasPointerUp}
           onPointerDown={() => { setMenu(null); setLinkFrom(null); }}
-          className="team-grid relative min-h-0 touch-none"
+          className="team-grid relative min-h-0 min-w-0 touch-none"
           style={{
             flex: "1 1 0%",
             background: "radial-gradient(circle at 50% 0%, rgba(139,157,255,0.06), transparent 55%)",

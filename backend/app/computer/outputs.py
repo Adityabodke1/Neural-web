@@ -7,10 +7,14 @@ This module inspects that workspace so the UI can show the generated website
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import permissions
+
+_BUNDLE_SRC = re.compile(r"""src=["'][^"']*\.(?:tsx|jsx|ts)["']""")
+_BUNDLE_DIR = re.compile(r"""src=["']/src/""")
 
 _SKIP_DIRS = {
     "node_modules", ".git", ".hg", ".svn", ".venv", "venv", "env", "__pycache__",
@@ -67,8 +71,18 @@ def _iter_files(root: Path) -> list[dict]:
             if not p.is_file() or st.st_size > _MAX_FILE_BYTES:
                 continue
             rel = (rel_dir / name).as_posix()
+            needs_bundle = False
+            if name.lower().endswith((".html", ".htm")):
+                # A root template that loads TSX/JSX is not previewable until
+                # the project is built; rank a built dist/ entry above it.
+                try:
+                    head = p.read_text(encoding="utf-8", errors="replace")[:8192]
+                except OSError:
+                    head = ""
+                needs_bundle = bool(
+                    _BUNDLE_SRC.search(head) or _BUNDLE_DIR.search(head))
             found.append({"path": rel, "name": name, "size": st.st_size,
-                          "mtime": st.st_mtime})
+                          "mtime": st.st_mtime, "needs_bundle": needs_bundle})
             if len(found) >= _MAX_FILES:
                 return found
     return found
@@ -77,6 +91,8 @@ def _iter_files(root: Path) -> list[dict]:
 def _entry_score(item: dict) -> tuple:
     rel = item["path"].lower()
     name = item["name"].lower()
+    if rel == "index.html" and item.get("needs_bundle"):
+        return (690, -len(rel))
     if rel in _HTML_PRIORITY:
         return (1000 - _HTML_PRIORITY.index(rel), -len(rel))
     if name == "index.html":

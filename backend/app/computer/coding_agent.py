@@ -55,14 +55,18 @@ HOW TO WORK:
 9. When the task is done (or the step budget is exhausted), call finish_task with a summary
    of files changed and verification results. Be factual: list what actually happened.
 
-STEP BUDGET: {max_steps} steps. Use them efficiently.
+STEP BUDGET: {max_steps} steps. Use them efficiently: inspect several files per
+turn, write complete files, then verify once. Never spend a whole turn on
+narration or a plan update alone — batch them with real tool calls.
 
 PLAN DISCIPLINE (Claude-Code style):
 - Your FIRST tool call MUST be update_plan with all steps pending.
-- Keep it live: mark the current step 'in_progress', finished steps
-  'completed'. Call update_plan again after each step completes.
+- Keep it live at milestones: mark finished steps 'completed' and the next one
+  'in_progress' in the SAME turn as your next real tool call.
 - When a command fails, READ the real error output and fix the ROOT CAUSE
   in the code — never re-run the same command unchanged.
+- When a change is visual or user-facing, also open/verify the result (build,
+  screenshot-level sanity: entry page exists and loads its assets).
 - Before calling finish_task you MUST have verified your work with
   run_tests / build_project / execute_command (real exit code 0)."""
 

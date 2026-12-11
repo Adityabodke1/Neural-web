@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Optional
 
 from ..ai.provider import ai_provider
-from ..computer import filesystem, permissions, workspace
+from ..computer import filesystem, outputs, permissions, workspace
 from ..computer.coding_agent import CodingAgent
 from ..computer.permissions import PermissionDenied
 from ..computer.terminal import terminal_engine
@@ -224,16 +224,23 @@ You plan the project; separate coding, marketing and hosting models execute it.
 Return ONLY the JSON object requested. The plan must be concrete and realistic:
 - project_name: short name
 - summary: 2-4 sentences describing what will be built and for whom
-- stack: the technologies the coding model should use
+- stack: the technologies the coding model should use (prefer the smallest stack
+  that fully delivers the request; avoid tools the workspace cannot run)
 - milestones: 3-8 short steps (title + detail)
 - coding_brief: precise instructions for the coding model (features, files,
-  behaviour, acceptance checks it must verify)
+  behaviour, acceptance checks it must verify). Name the pages/sections, the
+  visual direction (palette, typography, layout) and the exact build command.
 - marketing_brief: what the marketing model should write (positioning,
   tagline, README pitch, launch/social copy, landing-page sections)
 - hosting_brief: what the hosting model should produce (deployment target,
   config files, build command)
 
-Do not promise anything the workspace cannot contain. Prefer a small, fully
+The result must be immediately previewable: for a website, require a static
+index.html at the workspace root or a dist/ build. For other software, require
+a real entry point and a passing build/test command.
+
+Never invent exact prices, product names, testimonials or literal copy the user
+did not provide — describe what must exist instead. Prefer a small, fully
 working implementation over a large unfinished one."""
 
 _MARKETING_SYSTEM = """You are the MARKETING model of a multi-model software team.
@@ -261,17 +268,60 @@ shell chaining. If the project cannot be deployed without credentials, say so
 plainly in DEPLOYMENT.md instead of pretending."""
 
 _REVIEW_SYSTEM = """You are the LEAD PROJECT MANAGER reviewing a finished team build.
-You receive the plan, the coding result, marketing/hosting artifact lists and the
-final file tree. Return ONLY the JSON object requested:
-- verdict: "shipped" if the implementation and verification are complete,
-  "needs_work" for partial but usable work, "blocked" if it failed
+You receive the plan, the coding result, marketing/hosting artifact lists, the
+final file tree and the preview build status. Return ONLY the JSON object:
+- verdict: "shipped" when the requested deliverable exists and was verified,
+  "needs_work" for partial but usable work, "blocked" if it failed.
+  Judge against the user's PROJECT REQUEST first: wording differences from the
+  plan are not defects unless the user explicitly specified that text. Optional
+  polish is a next step, never a blocker. Do not demand audits, extra features
+  or tooling the user did not ask for.
 - report: markdown with What was built, Verification, Launch assets,
   Deployment, and remaining risks/next steps.
-Be factual — never claim tests passed unless the coding result says they did."""
+Be factual — never claim tests passed unless the coding result says they did.
+If preview.entry is set, the result is confirmed renderable in the preview;
+if preview.build_ok is false, say plainly that the build failed."""
 
 _TASK_SYSTEM = """You are one node in a visual project-build graph. Complete the
 node's task using the upstream context. Be factual and concise. Never claim you
 changed files or ran commands unless the task actually used tools."""
+
+# Council (llm-council style): members answer independently, then the chairman
+# merges. Proposals are anonymized so the chairman can't play favourites.
+_COUNCIL_PROPOSAL_SYSTEM = """You are one member of a multi-model PLANNING COUNCIL.
+Give your independent proposal for this project. Be concrete and brief (under
+180 words): recommended stack, file layout, key features, build/verify command,
+and the single biggest risk. Prefer the simplest stack that fully delivers the
+request. Do not use tables. Never invent exact prices, names or copy the user
+did not provide."""
+
+_COUNCIL_REVIEW_SYSTEM = """You are one member of a multi-model BUILD-REVIEW COUNCIL.
+Judge the finished build against the user's original request. Return ONLY the
+JSON object requested. Be strict but fair: "shipped" means the requested
+deliverable exists and was verified. List only real, concrete issues you can
+infer from the provided results — never speculate about code you cannot see."""
+
+_COUNCIL_REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string",
+                    "enum": ["shipped", "needs_work", "blocked"]},
+        "blockers": {"type": "array", "items": {"type": "string"}},
+        "missing": {"type": "array", "items": {"type": "string"}},
+        "risks": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["verdict"],
+}
+
+_BUILD_QUALITY = """
+QUALITY BAR (a human will judge the result):
+- Deliver a finished, polished implementation — no TODOs, placeholders or lorem ipsum.
+- Websites: responsive layout, coherent palette and typography, real copy written
+  for THIS request, and at least one working entry page.
+- Leave a previewable result: a static index.html at the workspace root, or a
+  dist/ build produced by the project's own build command.
+- Prove it: run the build/tests and fix failures before finishing.
+"""
 
 
 # --------------------------------------------------------------- helpers
@@ -438,7 +488,7 @@ class TeamBuilder:
 
     def __init__(self, task_id: int, prompt: str, workspace_path: str, tm,
                  models: Optional[dict] = None, max_steps: int = 60,
-                 graph: Optional[dict] = None) -> None:
+                 graph: Optional[dict] = None, council: bool = True) -> None:
         self.task_id = task_id
         self.prompt = prompt
         self.workspace = workspace_path
@@ -447,6 +497,7 @@ class TeamBuilder:
         self.models = {r: (chosen or {}).get(r, "") for r in ROLE_IDS}
         self.max_steps = max_steps
         self.graph = graph
+        self.council = bool(council)
         self.node_outputs: dict[str, dict] = {}
         self.plan: dict = {}
         self.stages: list[dict] = []
@@ -455,6 +506,7 @@ class TeamBuilder:
         self.commands_run = 0
         self.coding_result: dict = {}
         self.deadline = time.monotonic() + 75 * 60
+        self.ship: dict = {}
         self._stage_started: dict[str, float] = {}
         self._tree_cache: Optional[str] = None
         self._tree_at = 0.0
@@ -532,6 +584,212 @@ class TeamBuilder:
         self._tree_at = now
         return self._tree_cache
 
+    # ------------- shipping -------------
+    def _build_command(self) -> str:
+        root = Path(self.workspace)
+        if (root / "pnpm-lock.yaml").is_file():
+            return "pnpm run build"
+        if (root / "yarn.lock").is_file():
+            return "yarn build"
+        if (root / "bun.lockb").is_file():
+            return "bun run build"
+        return "npm run build"
+
+    def _index_needs_bundle(self) -> bool:
+        """A root index.html that loads TSX/JSX sources is not previewable yet."""
+        try:
+            html = (Path(self.workspace) / "index.html").read_text(
+                encoding="utf-8", errors="replace")[:30000]
+        except OSError:
+            return False
+        if re.search(r"""src=["'][^"']*\.(?:tsx|jsx|ts)["']""", html):
+            return True
+        return bool(re.search(r"""src=["']/src/""", html))
+
+    async def _ship_check(self, node_id: str = "coding") -> dict:
+        """Ensure the workspace has a result the preview pane can actually render.
+
+        A plain static site is already previewable. When a bundler project is
+        detected (root index.html loading TSX/JSX, or no entry at all) we run
+        the project's own build — only when dependencies are installed — so the
+        preview shows dist/index.html instead of an unbundled template.
+        Failures are reported, never hidden.
+        """
+        root = Path(self.workspace)
+        manifest = outputs.output_manifest(self.workspace)
+        entry = manifest.get("primary_entry")
+        built: Optional[bool] = None
+        reason = ""
+        pkg = root / "package.json"
+        if pkg.is_file() and not self._stop():
+            try:
+                scripts = json.loads(pkg.read_text(
+                    encoding="utf-8", errors="replace")).get("scripts") or {}
+            except (OSError, ValueError):
+                scripts = {}
+            has_build = isinstance(scripts, dict) and bool(scripts.get("build"))
+            next_app = any((root / name).is_file() for name in (
+                "next.config.js", "next.config.mjs", "next.config.ts"))
+            stale_entry = entry == "index.html" and self._index_needs_bundle()
+            if has_build and not next_app and (not entry or stale_entry):
+                if (root / "node_modules").is_dir():
+                    command = self._build_command()
+                    self.tm.event("command", {"node": node_id, "command": command,
+                                              "exit_code": None,
+                                              "output_tail": "building for preview"})
+                    try:
+                        result = await terminal_engine.execute(
+                            command, self.workspace, timeout=300,
+                            session_id=f"team-{self.task_id}")
+                        code = result.get("exit_code")
+                        built = code == 0
+                        self.commands_run += 1
+                        self.tm.event("command", {
+                            "node": node_id, "command": command, "exit_code": code,
+                            "output_tail": (result.get("stdout") or "")[-800:]})
+                        if not built:
+                            self.tm.event("warning", {"node": node_id, "message":
+                                f"preview build failed (exit {code})"})
+                    except Exception as e:         # noqa: BLE001
+                        built = False
+                        self.tm.event("warning", {"node": node_id, "message":
+                            f"preview build could not run: {str(e)[:160]}"})
+                    manifest = outputs.output_manifest(self.workspace)
+                    entry = manifest.get("primary_entry")
+                else:
+                    reason = "dependencies are not installed"
+            elif next_app:
+                reason = "Next.js output needs a dev server"
+
+        stale = (bool(entry) and entry == "index.html"
+                 and self._index_needs_bundle() and built is not True)
+        if entry and not stale:
+            self._emit_note(f"Preview ready: {entry}", node_id)
+        elif built is False:
+            self._emit_note("Preview build failed — the log has the real error.",
+                            node_id)
+        elif stale:
+            self._emit_note(f"No website preview yet "
+                            f"({reason or 'the entry needs a build'}).", node_id)
+        elif reason:
+            self._emit_note(f"No website preview yet ({reason}).", node_id)
+        ship = {"entry": None if stale else entry, "build_ok": built,
+                "file_count": manifest.get("file_count", 0),
+                "empty": manifest.get("empty", True), "reason": reason}
+        self.ship = ship
+        self.tm.event("team_output", {"node": node_id, **ship})
+        return ship
+
+    # ------------- council -------------
+    def _council_specs(self) -> list[tuple[str, str]]:
+        """Distinct model refs for the council (role, ref). Dedupe 'auto'."""
+        seen: set[str] = set()
+        specs: list[tuple[str, str]] = []
+        for role in ("lead", "coding", "marketing", "hosting"):
+            ref = self._model_ref(role)
+            if ref in seen or not ref:
+                continue
+            seen.add(ref)
+            specs.append((role, ref))
+        return specs
+
+    async def _council_proposal(self, ref: str, user: str) -> str:
+        text = await asyncio.wait_for(ai_provider.chat(
+            [{"role": "system", "content": _COUNCIL_PROPOSAL_SYSTEM},
+             {"role": "user", "content": user}],
+            request_type="team_council_plan", session_id=f"code-{self.task_id}",
+            model_spec=ref, temperature=0.4, max_tokens=700),
+            timeout=min(STAGE_TIMEOUT, 90))
+        return (text or "").strip()
+
+    async def _council_plan(self, user: str, node_id: str,
+                            chairman: str) -> dict:
+        """Ask each team model for a plan, then let the chairman merge them."""
+        specs = self._council_specs() if self.council else []
+        proposals: list[str] = []
+        if len(specs) >= 2 and not self._stop():
+            results = await asyncio.gather(
+                *(self._council_proposal(ref, user) for _, ref in specs),
+                return_exceptions=True)
+            for (role, ref), res in zip(specs, results):
+                if isinstance(res, BaseException):
+                    log.warning("council proposal from %s failed: %s", ref, res)
+                    continue
+                if res:
+                    proposals.append(res[:2400])
+            if proposals:
+                self.tm.event("team_council", {
+                    "stage": "plan", "node": node_id,
+                    "models": [ref for _, ref in specs],
+                    "count": len(proposals)})
+                self._emit_note(
+                    f"Council: {len(proposals)} independent plan proposals",
+                    node_id)
+                blocks = "\n\n".join(
+                    f"PROPOSAL {chr(65 + i)}:\n{text}"
+                    for i, text in enumerate(proposals))
+                user = (
+                    user
+                    + "\n\nCOUNCIL PROPOSALS (independent, anonymized). Rank them "
+                      "internally by usefulness, then merge only the strongest, "
+                      "verifiable ideas. The simplest stack that fully delivers "
+                      "the request wins.\n\n"
+                    + blocks)
+        return await asyncio.wait_for(ai_provider.chat_json(
+            [{"role": "system", "content": _LEAD_SYSTEM},
+             {"role": "user", "content": user}],
+            request_type="team_lead_plan", session_id=f"code-{self.task_id}",
+            model_spec=chairman, schema=_PLAN_SCHEMA,
+            temperature=0.3, max_tokens=3000), timeout=STAGE_TIMEOUT)
+
+    async def _review_opinion(self, ref: str, user: str) -> dict:
+        data = await asyncio.wait_for(ai_provider.chat_json(
+            [{"role": "system", "content": _COUNCIL_REVIEW_SYSTEM},
+             {"role": "user", "content": user}],
+            request_type="team_council_review", session_id=f"code-{self.task_id}",
+            model_spec=ref, schema=_COUNCIL_REVIEW_SCHEMA,
+            temperature=0.2, max_tokens=900),
+            timeout=min(STAGE_TIMEOUT, 90))
+        return data if isinstance(data, dict) else {}
+
+    async def _council_reviews(self, context: dict, node_id: str) -> list[dict]:
+        """Independent review verdicts from the team models (anonymized)."""
+        specs = self._council_specs() if self.council else []
+        if len(specs) < 2 or self._stop():
+            return []
+        user = json.dumps(context, default=str)[:12000]
+        results = await asyncio.gather(
+            *(self._review_opinion(ref, user) for _, ref in specs),
+            return_exceptions=True)
+        opinions: list[dict] = []
+        for (role, ref), res in zip(specs, results):
+            if isinstance(res, BaseException) or not isinstance(res, dict):
+                if isinstance(res, BaseException):
+                    log.warning("council review from %s failed: %s", ref, res)
+                continue
+            opinions.append({
+                "verdict": str(res.get("verdict") or ""),
+                "blockers": [str(x)[:300] for x in (res.get("blockers") or [])][:6],
+                "missing": [str(x)[:300] for x in (res.get("missing") or [])][:6],
+                "risks": [str(x)[:200] for x in (res.get("risks") or [])][:6],
+            })
+        if opinions:
+            self.tm.event("team_council", {
+                "stage": "review", "node": node_id,
+                "models": [ref for _, ref in specs],
+                "count": len(opinions)})
+            self._emit_note(
+                f"Council: {len(opinions)} independent review verdicts", node_id)
+        return opinions
+
+    @staticmethod
+    def _council_block(opinions: list[dict]) -> str:
+        if not opinions:
+            return ""
+        return ("\n\nCOUNCIL OPINIONS (independent, anonymized). Weigh them, "
+                "discard speculation, and judge against the user's request:\n"
+                + json.dumps(opinions, ensure_ascii=False, default=str)[:8000])
+
     # ------------- stages -------------
     async def _lead_plan(self) -> dict:
         status = workspace.workspace_status(self.workspace)
@@ -541,12 +799,7 @@ class TeamBuilder:
                 f"FILES:\n{self._tree()}\n\n"
                 "Create the plan JSON now.")
         try:
-            plan = await asyncio.wait_for(ai_provider.chat_json(
-                [{"role": "system", "content": _LEAD_SYSTEM},
-                 {"role": "user", "content": user}],
-                request_type="team_lead_plan", session_id=f"code-{self.task_id}",
-                model_spec=self._spec("lead"), schema=_PLAN_SCHEMA,
-                temperature=0.3, max_tokens=3000), timeout=STAGE_TIMEOUT)
+            plan = await self._council_plan(user, "plan", self._spec("lead"))
         except Exception as e:                 # noqa: BLE001 - plan must not kill the build
             log.warning("team lead plan failed: %s", e)
             self.tm.event("warning", {"node": "plan", "message":
@@ -595,6 +848,7 @@ class TeamBuilder:
             f"PM SUMMARY:\n{plan.get('summary', '')}\n\n"
             f"MILESTONES:\n{ms or '(none supplied)'}\n\n"
             f"CODING BRIEF (follow this):\n{brief}\n\n"
+            f"{_BUILD_QUALITY}\n"
             "Build the complete, runnable project in the workspace now. Verify it "
             "with real commands. The marketing and hosting models will add launch "
             "assets after you finish, so do not spend steps on marketing copy."
@@ -606,6 +860,7 @@ class TeamBuilder:
         self.files_touched += int(result.get("files_touched") or 0)
         self.commands_run += int(result.get("commands_run") or 0)
         self.coding_result = result
+        result["ship"] = await self._ship_check("coding")
         self._emit_note(f"Coding stage: {result.get('status', 'unknown')} — "
                         f"{result.get('summary') or result.get('error') or ''}",
                         node="coding")
@@ -715,11 +970,14 @@ class TeamBuilder:
             "hosting": self._stage_result("hosting"),
             "artifacts": self.artifacts,
             "files": self._tree(),
+            "preview": self.ship,
         }
+        opinions = await self._council_reviews(context, "review")
         try:
             data = await asyncio.wait_for(ai_provider.chat_json(
                 [{"role": "system", "content": _REVIEW_SYSTEM},
-                 {"role": "user", "content": json.dumps(context, default=str)[:16000]}],
+                 {"role": "user", "content": json.dumps(context, default=str)[:16000]
+                  + self._council_block(opinions)}],
                 request_type="team_review", session_id=f"code-{self.task_id}",
                 model_spec=self._spec("lead"), schema=_REVIEW_SCHEMA,
                 temperature=0.2, max_tokens=3000), timeout=STAGE_TIMEOUT)
@@ -737,6 +995,8 @@ class TeamBuilder:
         if not verdict:
             verdict = "shipped" if self.coding_result.get("status") == "complete" \
                 else "needs_work"
+        if verdict == "shipped" and self.ship.get("build_ok") is False:
+            verdict = "needs_work"       # the preview build failed: be honest
         self._write_support("lead", [{"path": "TEAM_REPORT.md", "content": report}])
         self._emit_note(f"Project manager review: {verdict}", node="review")
         return {"verdict": verdict, "report": report}
@@ -969,12 +1229,7 @@ class TeamBuilder:
                 f"FILES:\n{self._tree()}\n\n"
                 "Create the plan JSON now.")
         try:
-            plan = await asyncio.wait_for(ai_provider.chat_json(
-                [{"role": "system", "content": _LEAD_SYSTEM},
-                 {"role": "user", "content": user}],
-                request_type="team_lead_plan", session_id=f"code-{self.task_id}",
-                model_spec=self._node_spec(node), schema=_PLAN_SCHEMA,
-                temperature=0.3, max_tokens=3000), timeout=STAGE_TIMEOUT)
+            plan = await self._council_plan(user, node["id"], self._node_spec(node))
         except Exception as e:                 # noqa: BLE001 - plan must not kill the build
             log.warning("graph plan node failed: %s", e)
             self.tm.event("warning", {"node": node["id"], "message":
@@ -1019,6 +1274,7 @@ class TeamBuilder:
             f"OVERALL GOAL:\n{plan.get('summary') or self.prompt}\n\n"
             f"YOUR TASK:\n{request}\n\n"
             f"UPSTREAM CONTEXT:\n{self._node_context(deps)}\n\n"
+            f"{_BUILD_QUALITY}\n"
             "Build the complete, runnable project in the workspace now. Verify it "
             "with real commands. Other nodes may add launch/deploy assets after "
             "you, so do not spend steps on marketing copy."
@@ -1031,13 +1287,14 @@ class TeamBuilder:
         self.files_touched += int(result.get("files_touched") or 0)
         self.commands_run += int(result.get("commands_run") or 0)
         self.coding_result = result
+        ship = await self._ship_check(node["id"])
         self._emit_note(f"Coding: {result.get('status', 'unknown')} — "
                         f"{result.get('summary') or result.get('error') or ''}",
                         node["id"])
         return {"status": result.get("status", "done"),
                 "summary": (result.get("summary") or result.get("error")
                             or "coding finished"),
-                "files": [], "title": node["title"]}
+                "files": [], "title": node["title"], "ship": ship}
 
     async def _run_node_support(self, node: dict, deps: list[str],
                                 kind: str) -> dict:
@@ -1124,12 +1381,15 @@ class TeamBuilder:
             "upstream": self._node_context(deps),
             "artifacts": self.artifacts,
             "files": self._tree(),
+            "preview": self.ship,
         }
+        opinions = await self._council_reviews(context, node["id"])
         try:
             data = await asyncio.wait_for(ai_provider.chat_json(
                 [{"role": "system", "content": _REVIEW_SYSTEM},
                  {"role": "user",
-                  "content": json.dumps(context, default=str)[:16000]}],
+                  "content": json.dumps(context, default=str)[:16000]
+                  + self._council_block(opinions)}],
                 request_type="team_review", session_id=f"code-{self.task_id}",
                 model_spec=self._node_spec(node), schema=_REVIEW_SCHEMA,
                 temperature=0.2, max_tokens=3000), timeout=STAGE_TIMEOUT)
@@ -1150,6 +1410,8 @@ class TeamBuilder:
             verdict = "shipped" if not any(
                 o.get("status") == "failed" for o in self.node_outputs.values()
             ) else "needs_work"
+        if verdict == "shipped" and self.ship.get("build_ok") is False:
+            verdict = "needs_work"       # the preview build failed: be honest
         written = self._write_node_files(
             node, _sanitize_files([{"path": "TEAM_REPORT.md", "content": report}]))
         self._emit_note(f"Review: {verdict}", node["id"])
@@ -1255,7 +1517,8 @@ class TeamBuilder:
 
 async def start_team_build(prompt: str, workspace_path: str,
                            models: Optional[dict] = None, max_steps: int = 60,
-                           graph: Optional[dict] = None) -> dict:
+                           graph: Optional[dict] = None,
+                           council: bool = True) -> dict:
     """Create the task row and run the team graph in the background."""
     now = repo.utcnow()
     with db() as conn:
@@ -1266,7 +1529,8 @@ async def start_team_build(prompt: str, workspace_path: str,
         task_id = int(cur.lastrowid or 0)
     tm = await task_registry.get(f"code-{task_id}")
     builder = TeamBuilder(task_id, prompt, workspace_path, tm,
-                          models=models, max_steps=max_steps, graph=graph)
+                          models=models, max_steps=max_steps, graph=graph,
+                          council=council)
     task = asyncio.create_task(builder.run())
     tm._task = task
     return {"task_id": task_id, "progress_session": f"code-{task_id}",

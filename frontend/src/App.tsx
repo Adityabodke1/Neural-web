@@ -44,6 +44,7 @@ const NAV: { section: string; items: { to: string; label: string }[] }[] = [
 ];
 
 const VERSION = "v3.4.3";
+const NAV_KEY = "nw.nav.open.v1";
 
 function TitleBar() {
   if (!isDesktop) return null;
@@ -87,9 +88,40 @@ function TitleBar() {
 export default function App() {
   const location = useLocation();
   const isChat = location.pathname === "/";
+  const isTeam = location.pathname === "/team";
   const [ws, setWs] = useState(getWorkspace());
+  // The sidebar folds to a slim rail; Ctrl/Cmd+B toggles it (like OpenCode).
+  const [navOpen, setNavOpen] = useState(() => {
+    try { return localStorage.getItem(NAV_KEY) !== "0"; } catch { return true; }
+  });
 
   useEffect(() => onWorkspace((p) => setWs(p)), []);
+
+  useEffect(() => {
+    try { localStorage.setItem(NAV_KEY, navOpen ? "1" : "0"); } catch { /* ignore */ }
+  }, [navOpen]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setNavOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Pages can ask the shell to fold the sidebar (e.g. while a team build runs)
+  // and the burger / Ctrl+B brings it right back.
+  useEffect(() => {
+    const onNav = (e: Event) => {
+      const detail = (e as CustomEvent<boolean>).detail;
+      if (typeof detail === "boolean") setNavOpen(detail);
+    };
+    window.addEventListener("nw:nav-open", onNav);
+    return () => window.removeEventListener("nw:nav-open", onNav);
+  }, []);
 
   // One delegated listener drives the mouse-reactive glow on every glass surface.
   useEffect(() => {
@@ -150,27 +182,31 @@ export default function App() {
       <aside
         className="app-sidebar"
         style={{
-          width: 264,
+          width: navOpen ? 264 : 48,
           flexShrink: 0,
           height: "100%",
           display: "flex",
           flexDirection: "column",
-          padding: "16px 12px",
+          padding: navOpen ? "16px 12px" : "12px 7px",
           background:
             "linear-gradient(180deg, rgba(255,255,255,0.035), rgba(255,255,255,0) 40%), var(--panel)",
           borderRight: "1px solid var(--border-strong)",
           position: "relative",
           zIndex: 20,
+          overflow: "hidden",
+          transition: "width 0.2s ease, padding 0.2s ease",
         }}
       >
-        {/* workspace */}
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        {navOpen && (
         <button
           className="workspace-chip glass-lift"
           onClick={() => (window.location.href = "/")}
           title={ws || "no folder selected"}
           style={{
             marginTop: 4,
-            width: "100%",
+            flex: 1,
+            minWidth: 0,
             textAlign: "left",
             padding: "9px 10px",
             color: "var(--text)",
@@ -194,7 +230,33 @@ export default function App() {
             {ws ? shortPath(ws, 30) : "choose a folder"}
           </div>
         </button>
+        )}
+        <button
+          className="btn"
+          onClick={() => setNavOpen((v) => !v)}
+          title={navOpen ? "Hide sidebar (Ctrl+B)" : "Show sidebar (Ctrl+B)"}
+          aria-label={navOpen ? "Hide sidebar" : "Show sidebar"}
+          aria-expanded={navOpen}
+          style={{
+            marginTop: 4,
+            marginLeft: navOpen ? "auto" : "auto",
+            width: 34,
+            height: 34,
+            padding: 0,
+            flexShrink: 0,
+            display: "grid",
+            placeItems: "center",
+          }}
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+            <path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor"
+              strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+        </button>
+        </div>
 
+        {navOpen && (
+        <>
         {/* nav */}
         <nav style={{ marginTop: 18, flex: 1, display: "flex", flexDirection: "column", gap: 16, overflowY: "auto" }}>
           {NAV.map((group) => (
@@ -255,6 +317,8 @@ export default function App() {
           />
           engine ready · {VERSION}
         </div>
+        </>
+        )}
       </aside>
 
       {/* ---------------- main ---------------- */}
@@ -264,8 +328,16 @@ export default function App() {
             <Chat />
           </div>
         ) : (
-          <main className="page-enter" style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
-            <div style={{ padding: "24px 32px 48px" }}>
+          <main
+            className="page-enter"
+            style={{ flex: 1, minHeight: 0, overflowY: isTeam ? "hidden" : "auto" }}
+          >
+            <div
+              style={{
+                padding: isTeam ? "10px 12px 12px" : "24px 32px 48px",
+                ...(isTeam ? { height: "100%", display: "flex", flexDirection: "column", minHeight: 0 } : {}),
+              }}
+            >
               <Routes>
                 <Route path="/create" element={<Create />} />
                 <Route path="/agent" element={<Agent />} />
