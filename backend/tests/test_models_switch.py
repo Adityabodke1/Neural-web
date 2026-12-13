@@ -28,7 +28,11 @@ def _patch(monkeypatch, test_result):
     return changed
 
 
-def test_match_20b_does_not_pick_120b():
+def test_match_20b_does_not_pick_120b(monkeypatch):
+    # Keep this deterministic: the live DB may also contain an unrelated model
+    # whose id ends in "120b" (e.g. a provider catalog import).
+    monkeypatch.setattr(models_cmd.pm, "list_models",
+                        lambda provider_id=None: list(MODELS))
     assert [m["id"] for m in models_cmd.match_models("20b")] == [
         "groq/openai/gpt-oss-20b"]
     assert [m["id"] for m in models_cmd.match_models("120b")] == [

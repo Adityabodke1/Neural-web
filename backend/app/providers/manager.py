@@ -146,6 +146,37 @@ def create_provider(provider_id: str, name: str, kind: str, base_url: str,
     return get_provider(pid) or {}
 
 
+def _slugify_provider_id(name: str, base_url: str) -> str:
+    """Pick a readable, unique id for a quick custom endpoint."""
+    host = ""
+    try:
+        host = (urlparse(base_url).hostname or "").replace(".", "-")
+    except ValueError:
+        host = ""
+    raw = (name or host or "custom").strip().lower()
+    slug = re.sub(r"[^a-z0-9_-]+", "-", raw).strip("-_")[:30] or "custom"
+    if not re.match(r"^[a-z0-9]", slug):
+        slug = f"custom-{slug}"
+    pid = slug
+    n = 2
+    while pid in BUILTIN_BY_ID or get_provider(pid):
+        pid = f"{slug}-{n}"
+        n += 1
+    return pid
+
+
+def register_custom_provider(*, base_url: str, api_key: str, name: str = "",
+                             kind: str = "openai_compat") -> dict:
+    """Add an arbitrary endpoint from just a base URL + key.
+
+    Unlike ``create_provider`` the user never has to invent an id or display
+    name: a unique one is derived from the host/name. This is the "custom API"
+    path for experimental/private endpoints that are not in the registry.
+    """
+    pid = _slugify_provider_id(name, base_url)
+    return create_provider(pid, name or pid, kind, base_url, api_key=api_key)
+
+
 def delete_provider(provider_id: str) -> bool:
     """Remove a user-added provider, its key and its imported models.
 

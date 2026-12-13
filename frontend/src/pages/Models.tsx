@@ -80,6 +80,10 @@ export default function Models() {
   });
   const [addingProvider, setAddingProvider] = useState(false);
   const [endpoints, setEndpoints] = useState<Record<string, string>>({});
+  // Quick "bring your own API": only a base URL + key (+ optional model id).
+  const [quick, setQuick] = useState({ name: "", base_url: "", api_key: "", model_id: "" });
+  const [quickBusy, setQuickBusy] = useState(false);
+  const [quickMsg, setQuickMsg] = useState<Status | null>(null);
 
   const autoSynced = useRef<Set<string>>(new Set());
 
@@ -218,6 +222,51 @@ export default function Models() {
     }
   }
 
+  async function addCustomApi() {
+    if (!quick.base_url.trim() || !quick.api_key.trim()) {
+      setErr("Custom API needs a base URL and an API key.");
+      return;
+    }
+    setQuickBusy(true);
+    setErr("");
+    setQuickMsg({ kind: "info", msg: "Connecting to your endpoint…" });
+    // Protocol is inferred — no extra field to fill in.
+    const kind = /generativelanguage\.googleapis\.com|gemini/i.test(quick.base_url)
+      ? "gemini"
+      : "openai_compat";
+    try {
+      const r = await api.post<{
+        provider: ProviderRow;
+        ok: boolean;
+        imported: number;
+        models: ModelRow[];
+        error: string;
+      }>("/providers/custom", {
+        base_url: quick.base_url.trim(),
+        api_key: quick.api_key.trim(),
+        model_id: quick.model_id.trim(),
+        name: quick.name.trim(),
+        kind,
+      });
+      const n = r.models.length;
+      setQuickMsg({
+        kind: r.ok ? "ok" : "warn",
+        msg: r.ok
+          ? `Connected ${r.provider.name} · ${n} model${n === 1 ? "" : "s"} ready` +
+            (r.error ? ` · ${r.error}` : "")
+          : `Endpoint saved, but no models yet` +
+            (r.error ? ` · ${r.error}` : "") +
+            ". Add the model id below and press “+ Add model manually”.",
+      });
+      setQuick({ name: "", base_url: "", api_key: "", model_id: "" });
+      await load();
+    } catch (e) {
+      setQuickMsg({ kind: "err", msg: `Could not add custom API: ${e}` });
+    } finally {
+      setQuickBusy(false);
+    }
+  }
+
   async function saveEndpoint(id: string) {
     const url = (endpoints[id] ?? "").trim();
     if (!url) return;
@@ -282,7 +331,84 @@ export default function Models() {
       </div>
       {err && <div className="panel p-3 text-sm" style={{ color: "var(--err)" }}>{err}</div>}
 
-      <Card title="Add a provider — any OpenAI-compatible or Gemini endpoint">
+      <Card title="Custom API — just paste a base URL and key">
+        <p className="mb-3 text-xs" style={{ color: "var(--muted)" }}>
+          Bring any experimental or private endpoint. Only the base URL and API
+          key are required — the provider id and name are generated for you.
+          If the endpoint cannot list its models, type the model id and it is
+          registered directly (no catalog needed).
+        </p>
+        <div className="grid gap-2 md:grid-cols-2">
+          <label className="text-xs md:col-span-2" style={{ color: "var(--muted)" }}>
+            Base URL
+            <input
+              className="input mt-1 w-full text-xs"
+              placeholder="https://api.your-lab.ai/v1"
+              value={quick.base_url}
+              onChange={(e) => setQuick({ ...quick, base_url: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !quickBusy) void addCustomApi();
+              }}
+            />
+          </label>
+          <label className="text-xs" style={{ color: "var(--muted)" }}>
+            API key
+            <input
+              type="password"
+              className="input mt-1 w-full text-xs"
+              placeholder="paste key…"
+              value={quick.api_key}
+              onChange={(e) => setQuick({ ...quick, api_key: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !quickBusy) void addCustomApi();
+              }}
+            />
+          </label>
+          <label className="text-xs" style={{ color: "var(--muted)" }}>
+            Model id (optional)
+            <input
+              className="input mt-1 w-full text-xs"
+              placeholder="e.g. your-experimental-model"
+              value={quick.model_id}
+              onChange={(e) => setQuick({ ...quick, model_id: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !quickBusy) void addCustomApi();
+              }}
+            />
+          </label>
+          <label className="text-xs md:col-span-2" style={{ color: "var(--muted)" }}>
+            Display name (optional)
+            <input
+              className="input mt-1 w-full text-xs"
+              placeholder="e.g. My lab"
+              value={quick.name}
+              onChange={(e) => setQuick({ ...quick, name: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !quickBusy) void addCustomApi();
+              }}
+            />
+          </label>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <button
+            className="btn btn-primary text-xs"
+            disabled={quickBusy}
+            onClick={() => void addCustomApi()}
+          >
+            {quickBusy ? "Connecting…" : "Add custom API"}
+          </button>
+          <span className="text-xs" style={{ color: "var(--faint)" }}>
+            Keys stay server-side and are only ever shown masked.
+          </span>
+        </div>
+        {quickMsg && (
+          <div className="mt-2 text-xs" style={{ color: statusColor[quickMsg.kind] }}>
+            {quickMsg.msg}
+          </div>
+        )}
+      </Card>
+
+      <Card title="Advanced — add a named provider with a custom id">
         <p className="mb-3 text-xs" style={{ color: "var(--muted)" }}>
           Not in the list? Add it here using the base URL from the provider&apos;s docs
           (usually ending in <code>/v1</code>). The live catalog is imported and a

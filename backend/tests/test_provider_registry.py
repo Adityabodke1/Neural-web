@@ -109,3 +109,52 @@ def test_custom_endpoint_mis_paste_is_repaired(temp_db):
     p = pm.get_provider("custom")
     assert p["base_url"] == ""
     assert p["api_key_present"] is True     # recovered into the key store
+
+
+def test_register_custom_provider_from_url_only(temp_db):
+    """The quick custom path needs no invented id or display name."""
+    p = pm.register_custom_provider(
+        base_url="https://api.lab.example/v1", api_key="sk-lab-123", name="")
+
+    assert p["id"] == "api-lab-example"
+    assert p["builtin"] is False
+    assert p["api_key_present"] is True
+    assert p["base_url"] == "https://api.lab.example/v1"
+
+
+def test_register_custom_provider_ids_are_unique(temp_db):
+    a = pm.register_custom_provider(
+        base_url="https://api.lab.example/v1", api_key="k1")
+    b = pm.register_custom_provider(
+        base_url="https://api.lab.example/v1", api_key="k2")
+
+    assert a["id"] != b["id"]
+    assert {a["id"], b["id"]} == {"api-lab-example", "api-lab-example-2"}
+
+
+def test_custom_api_works_without_model_catalog(temp_db, monkeypatch):
+    """Experimental labs often have no /models endpoint: a typed model id
+    must still connect, and the catalog failure is only a warning."""
+    def no_catalog(pid):
+        raise RuntimeError("404 not found")
+
+    monkeypatch.setattr(pm, "fetch_provider_catalog", no_catalog)
+
+    r = asyncio.run(api.create_custom_provider(api.CustomProviderCreate(
+        base_url="https://api.lab.example/v1", api_key="sk-test",
+        model_id="lab-1", name="Lab")))
+
+    assert r["ok"] is True
+    assert [m["model_id"] for m in r["models"]] == ["lab-1"]
+    assert "Could not list models" in r["error"]
+
+
+def test_custom_api_without_catalog_or_model_reports_clearly(temp_db, monkeypatch):
+    monkeypatch.setattr(pm, "fetch_provider_catalog",
+                        lambda pid: (_ for _ in ()).throw(RuntimeError("404")))
+
+    r = asyncio.run(api.create_custom_provider(api.CustomProviderCreate(
+        base_url="https://api.lab.example/v1", api_key="sk-test")))
+
+    assert r["ok"] is False
+    assert "Add a model id" in r["error"]

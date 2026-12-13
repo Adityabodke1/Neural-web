@@ -58,6 +58,57 @@ async def create_provider(req: ProviderCreate):
     return result
 
 
+class CustomProviderCreate(BaseModel):
+    base_url: str = Field(min_length=8, max_length=500)
+    api_key: str = Field(min_length=1, max_length=400)
+    model_id: str = Field(default="", max_length=200)
+    name: str = Field(default="", max_length=120)
+    kind: str = "openai_compat"
+    import_catalog: bool = True
+
+
+@router.post("/providers/custom")
+async def create_custom_provider(req: CustomProviderCreate):
+    """One-step custom API: base URL + key, no id/name/protocol needed.
+
+    Works even when the endpoint cannot list models (experimental or private
+    labs): the optional ``model_id`` is registered directly, and catalog
+    import is best-effort. This is the quick path for "bring your own API".
+    """
+    try:
+        provider = pm.register_custom_provider(
+            base_url=req.base_url, api_key=req.api_key, name=req.name,
+            kind=req.kind)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    pid = provider["id"]
+    result: dict = {"provider": provider, "ok": False, "imported": 0,
+                    "models": [], "error": ""}
+    catalog: list[dict] = []
+    if req.import_catalog:
+        try:
+            catalog = pm.fetch_provider_catalog(pid)
+        except Exception as e:                      # noqa: BLE001
+            result["error"] = f"Could not list models: {e}"
+    if catalog:
+        try:
+            result["imported"] = pm.import_catalog_models(pid, catalog=catalog)
+        except Exception as e:                      # noqa: BLE001
+            result["error"] = f"Could not import models: {e}"
+    model_id = (req.model_id or "").strip()
+    if model_id:
+        try:
+            pm.add_model(pid, model_id, enrich=False)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+    result["models"] = pm.list_models(pid)
+    result["ok"] = bool(result["models"])
+    if not result["ok"]:
+        hint = "Add a model id to finish connecting this endpoint."
+        result["error"] = (result["error"] + " · " if result["error"] else "") + hint
+    return result
+
+
 @router.delete("/providers/{provider_id}")
 async def delete_provider(provider_id: str):
     try:
